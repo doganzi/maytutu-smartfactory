@@ -100,14 +100,15 @@ t('실데이터 기준선 — 수요 246.5봉/주(최근 4주 단순 평균) · 
   near(p.surplus, 100.5, 0.01, '목표 대비 여유');
   near(p.safetyLine, 493, 0.01, '안전재고 2주선');
   near(p.daysToSafety, 9.854, 0.01, '2주선까지 남은 일수');
-  assert.strictEqual(p.balanceBatches, 6.2, '소비만큼 만들면 6.2배치');
+  assert.strictEqual(PLAN_CFG.BATCH_PACKS, 50, '배치 = 50봉(255kg · 사용자 확정 2026-11-30 · 옛 40봉)');
+  assert.strictEqual(p.balanceBatches, 4.9, '소비만큼 만들면 4.9배치(246.5 ÷ 50)');
 });
 
 t('재고가 마르면 배치 수가 나온다 (같은 수요, 재고만 300봉)', () => {
   const p = calcProductionPlan({ series: ser, stock: 300, pending: 0 });
   near(p.need, 439.5, 0.01, '부족분');
-  assert.strictEqual(p.batches, 11, '439.5봉 ÷ 40봉 → 올림 11배치');
-  assert.strictEqual(p.produce, 440);
+  assert.strictEqual(p.batches, 9, '439.5봉 ÷ 50봉 → 올림 9배치');
+  assert.strictEqual(p.produce, 450);
   assert.ok(p.produce >= p.need, '배치 올림이 부족분을 못 덮으면 안 된다');
   assert.strictEqual(p.daysToSafety, 0, '이미 안전재고선 아래');
 });
@@ -184,11 +185,11 @@ t('향후 계획 — 목표를 채우는 배치만 만들고, 넘치면 0을 낸
   });
   assert.strictEqual(s.labels.length, 15, '과거 8 + 지금 1 + 미래 6');
   assert.strictEqual(s.splitIndex, 8);
-  assert.deepStrictEqual([...s.prod].slice(9), [40, 240, 240, 280, 240, 240], '이번 주 남은 소비까지 반영한 계획');
-  assert.deepStrictEqual([...s.stock].slice(9), [523, 514, 504, 534, 525, 515]);
+  assert.deepStrictEqual([...s.prod].slice(9), [50, 250, 250, 250, 250, 250], '이번 주 남은 소비까지 반영한 계획(배치 50봉 단위)');
+  assert.deepStrictEqual([...s.stock].slice(9), [533, 534, 534, 534, 535, 535]);
   assert.strictEqual(s.safety[0], 499, '안전재고 2주선(봉)');
   assert.strictEqual(s.recBatches, 0, '이번 주 권장 배치');
-  assert.strictEqual(s.steadyBatches, 6.2, '안정 구간 배치/주');
+  assert.strictEqual(s.steadyBatches, 5, '안정 구간 배치/주(249.6 ÷ 50)');
   assert.ok(s.stock.slice(10).every(v => v >= s.safety[0]), '계획대로면 안전재고선 아래로 안 떨어진다');
   assert.deepStrictEqual([...s.use].slice(9), [250, 250, 250, 250, 250, 250], '미래 사용량 = 예측 소비');
   assert.strictEqual(s.use[s.splitIndex], 0, '진행 중인 주에 실적이 없으면 0');
@@ -199,8 +200,8 @@ t('재고가 마른 상태에서 시작하면 첫 주부터 배치가 나온다'
     useEvents: [], prodEvents: [], stockNow: 200, demand: 250,
     asOf: AS_OF, weeksBack: 4, weeksAhead: 2,
   });
-  assert.strictEqual(s.recBatches, 14, '(250×3 − 200) ÷ 40 → 올림 14배치');
-  assert.strictEqual(s.recPacks, 560, '화면에 크게 띄우는 값은 «봉»이다');
+  assert.strictEqual(s.recBatches, 11, '(250×3 − 200) ÷ 50 → 11배치');
+  assert.strictEqual(s.recPacks, 550, '화면에 크게 띄우는 값은 «봉»이다');
   assert.ok(s.stock[s.splitIndex + 1] >= s.safety[0], '한 주 만에 안전재고선 위로 올라온다');
 });
 
@@ -216,7 +217,7 @@ t('기본 구간은 앞뒤 2주씩(5칸) — 예측 관측창(8주)과 별개다
   assert.strictEqual(s.labels[s.recIndex], '8월 17일주차', '권장 칸 = 진행 중인 주');
   assert.strictEqual(s.recPacks, 0, '지금은 재고가 넘쳐 0봉');
   assert.strictEqual(s.prod[s.recIndex], 0, '권장 칸의 막대는 «실적» — 권장은 밴드 수치로 따로 보여준다');
-  assert.deepStrictEqual([...s.prod].slice(3), [40, 240], '이번 주 권장(0봉) + 남은 소비를 반영한 2주 계획');
+  assert.deepStrictEqual([...s.prod].slice(3), [50, 250], '이번 주 권장(0봉) + 남은 소비를 반영한 2주 계획(배치 50봉 단위)');
 });
 
 t('과거 재고 역산은 0 밑으로 안 내려간다', () => {
@@ -244,7 +245,7 @@ t('출하승인 재고와 생산 중(미승인)을 나눠서 보여준다', () =
   assert.ok(s.prodPending.slice(0, s.splitIndex).every(v => v === 0), '과거는 전부 승인 끝');
   assert.deepStrictEqual(s.lastApproved, { at: '2026-08-25 10:23', packs: 80 });
   // 권장은 «가용» 기준 — 미승인을 빼면 이미 만든 걸 또 만들라고 한다
-  assert.strictEqual(s.recPacks, Math.ceil(Math.max(0, 240 * 3 - 860) / 40) * 40);
+  assert.strictEqual(s.recPacks, Math.ceil(Math.max(0, 240 * 3 - 860) / PLAN_CFG.BATCH_PACKS) * PLAN_CFG.BATCH_PACKS);
 });
 
 t('미승인이 없으면 승인 재고 = 가용 재고', () => {
@@ -301,7 +302,7 @@ t('«마켓봄 0 + 자사몰 N» — 수요 D 가 0 으로 떨어지지 않는�
   const plan = calcProductionPlan({ series: planWeeklySeries(planSalesEvents(rows, FG002), asOf), stock: 300, pending: 0 });
   assert.ok(plan, '세 채널이면 계획이 나와야 한다');
   assert.strictEqual(plan.demand, 128, 'D = 자사몰 120봉 + 콜로 8봉');
-  assert.strictEqual(plan.batches, 3);
+  assert.strictEqual(plan.batches, 2, '(128×3 − 300) = 84봉 ÷ 50 → 올림 2배치');
   const mbOnly = rows.filter(r => r.channel === '마켓봄');
   assert.strictEqual(calcProductionPlan({ series: planWeeklySeries(planSalesEvents(mbOnly, FG002), asOf), stock: 300, pending: 0 }), null,
     '픽스처가 사고를 재현하지 못한다 — 마켓봄만이면 null 이어야 한다');
