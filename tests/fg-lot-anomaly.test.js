@@ -125,5 +125,11 @@ t('배선 — 시작 점검·로그인 잔량 보정·검증 화면이 이 블�
   assert.ok(SRC.includes('auditFgLotWoMismatch(fgLots, wos),'), '검증 화면 항목 등록');
 });
 
+t('검증 화면은 시트 값(LOT 번호·작업지시 칸)을 HTML 로 해석하지 않는다 — 시트 직접 편집 = 입력 경로', () => {
+  const r = fn('function renderAuditResult(');
+  assert.ok(r.includes('${HS_ESC(iss.id)}') && r.includes('${HS_ESC(iss.message)}'), '항목 id·설명 이스케이프');
+  assert.ok(!/\$\{iss\.(id|message)\}/.test(r), '이스케이프 안 한 iss.id·iss.message 가 남아 있다');
+});
+
 console.log(ok.map(n => '  ✓ ' + n).join('\n'));
 console.log(`\n✅ 완제품 LOT 이상 감지 ${ok.length}건 통과`);

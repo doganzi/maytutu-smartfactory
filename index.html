@@ -7012,8 +7012,8 @@ function renderAuditResult() {
               sec.issues.map((iss, ii) => `
                 <div class="row between" style="padding:6px 0;${ii<sec.issues.length-1?'border-bottom:1px solid var(--bg)':''};align-items:flex-start;gap:8px">
                   <div style="flex:1">
-                    <div class="fs-12 fw-6">${iss.id}</div>
-                    <div class="fs-11 c-txt-l">${iss.message}</div>
+                    <div class="fs-12 fw-6">${HS_ESC(iss.id)}</div>
+                    <div class="fs-11 c-txt-l" style="white-space:pre-line">${HS_ESC(iss.message)}</div>
                   </div>
                   ${iss.autoFix ? `<button class="btn btn-sm btn-pri" onclick="runAuditFixOne(${si},${ii})" style="white-space:nowrap">🔧 수정</button>` : '<span class="fs-10 c-txt-l">수동 확인</span>'}
                 </div>
