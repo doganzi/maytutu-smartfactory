@@ -35,7 +35,7 @@ const LIVE_SRC = slice('// <live-sync>', '// </live-sync>');
 const UI_SRC = slice('function showLoading()', "setTimeout(() => el.classList.remove('show'), duration);\n}");
 const ROUTER_SRC = slice('const Router = {', '\n};\n');
 const DOCALERT_SRC = slice('async function hsLoadHomeDocAlert() {', '\n}\n');   // 홈 「챙겨야 할 서류」 — 화면을 다 그린 뒤 뒤에서 채운다
-const PRODPLAN_SRC = slice('async function loadHomeProdPlan() {', '\n}\n');      // 홈 「생산 계획」 — 마찬가지로 뒤에서 채운다
+const PRODPLAN_SRC = slice('async function loadFgPlanCards() {', '\n}\n') + '\n' + slice('async function loadHomeProdPlan() {', '\n}\n');   // 계산(홈·재고 완제품 공용) + 그리기      // 홈 「생산 계획」 — 마찬가지로 뒤에서 채운다
 
 const settle = () => new Promise(r => setImmediate(r));
 const tick = () => new Promise(r => setTimeout(r, 5)); // 펼침 기록은 setTimeout(0) 뒤에 읽으므로 타이머 한 바퀴를 기다린다

@@ -256,7 +256,7 @@ await t('발주점 제안 — ERP 가 고친 날짜별 사용(rmout)·입고(rmi
   assert.ok(rpUseSeries(ov, asOf).length >= 1);
 });
 await t('화면 배선 — 보정을 읽는 곳 여섯(홈 생산계획 · 재고관리 · 홈 발주 알림 · 원재료 품목 · LOT 상세 · 발주점 제안) · 원본 시트에 쓰지 않는다', () => {
-  const plan = fnBody('async function loadHomeProdPlan() {', 7000);
+  const plan = fnBody('async function loadFgPlanCards() {', 7000) + fnBody('async function loadHomeProdPlan() {', 7000);   // 계산 = loadFgPlanCards(홈·재고 완제품 공용) · 그리기 = loadHomeProdPlan
   assert.ok(plan.includes('ErpAdj.load()') && plan.includes("ErpAdj.applyDay(") && /'ship', code\)/.test(plan) && /'prod', code\)/.test(plan) && plan.includes('lotAdj.has(l[0]) ? lotAdj.get(l[0]).after'), '홈 생산계획: LOT·생산·출하 보정');
   assert.ok(plan.includes('${ERP_ADJ.LABEL} ${c.adjN}건'), '홈 생산계획: 보정 표시');
   const inv = fnBody('Screens.inventory = async () => {', 1500);

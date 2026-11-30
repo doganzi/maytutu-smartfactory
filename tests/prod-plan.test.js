@@ -308,5 +308,45 @@ t('«마켓봄 0 + 자사몰 N» — 수요 D 가 0 으로 떨어지지 않는�
     '픽스처가 사고를 재현하지 못한다 — 마켓봄만이면 null 이어야 한다');
 });
 
+/* ── 6. 안전재고 대비 % — ERP 공장 06 과 같은 판정 (2026-11-30) ─────────────────
+   ERP 는 FG002 를 «안전재고 대비 69% (안전재고 669봉 미달)» 로, 공장 앱 재고관리 › 완제품은 «주 75박스 기준 가용 2.1주(충족)» 로 말했다.
+   공장 앱도 <prod-plan> 의 safetyPctNow 하나로 판정한다 — 옛 75박스 고정값은 다시 들어오면 안 된다. */
+t('안전재고 대비 % — ERP 화면 실측(보유 462봉 · 안전재고 669봉 → 69%)', () => {
+  const s = buildPlanChartSeries({ useEvents: [], prodEvents: [], stockNow: 462, pendingPacks: 0, demand: 334.5, asOf: AS_OF });
+  assert.strictEqual(s.safety[0], 669, '안전재고 = D × 2주');
+  assert.strictEqual(s.safetyPctNow, 69, '462 ÷ 669 = 69%');
+  assert.strictEqual(s.safetyPct[s.splitIndex], s.safetyPctNow, '그래프 이번 주 칸과 머리 숫자가 같다');
+  assert.strictEqual(s.safetyPct.length, s.labels.length, '칸마다 하나');
+});
+
+t('안전재고 대비 % 는 생산중(미승인)을 포함한다 — ERP «생산중 포함» 과 같게', () => {
+  const s = buildPlanChartSeries({ useEvents: [], prodEvents: [], stockNow: 400, pendingPacks: 100, demand: 250, asOf: AS_OF });
+  assert.strictEqual(s.safetyPctNow, 100, '(400 + 100) ÷ (250 × 2) = 100%');
+});
+
+t('ERP <prod-plan> 과 같은 식 — safetyPct 두 줄이 글자 그대로 같다(ERP_INDEX=<erp app/index.html> 를 주면 대조)', () => {
+  const mine = SRC.slice(i, j);
+  const L1 = 'safetyPct: stock.map(v => Math.round(v / (d * sw) * 100)),';
+  const L2 = 'safetyPctNow: Math.round(stock[splitIndex] / (d * sw) * 100),';
+  assert.ok(mine.includes(L1) && mine.includes(L2), '공장 앱 <prod-plan> 에 ERP 와 같은 safetyPct 식이 없다');
+  if (process.env.ERP_INDEX) {
+    const erp = fs.readFileSync(process.env.ERP_INDEX, 'utf8');
+    const e = erp.slice(erp.indexOf('// <prod-plan>'), erp.indexOf('// </prod-plan>'));
+    assert.ok(e.includes(L1) && e.includes(L2), 'ERP <prod-plan> 의 safetyPct 식이 바뀌었다 — 두 화면이 다른 숫자를 말한다');
+  }
+});
+
+t('재고관리 › 완제품 머리 카드는 <prod-plan> 을 읽는다 — 옛 «주 75박스 → 가용 N주» 금지', () => {
+  const a = SRC.indexOf("else if (activeTab === '완제품') {");
+  assert.ok(a !== -1, '완제품 탭을 찾지 못함');
+  const body = SRC.slice(a, a + 6000);
+  assert.ok(body.includes('loadFgPlanCards()'), '완제품 탭이 공용 계산(loadFgPlanCards)을 안 읽는다');
+  assert.ok(body.includes('sc.safetyPctNow'), '완제품 탭이 안전재고 대비 % 를 안 그린다');
+  const code = body.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1');   // 주석은 옛 기준을 설명할 수 있다 — 코드만 본다
+  assert.ok(!/BOXES_PER_WEEK|75박스|가용 <span/.test(code), '옛 주 75박스 고정값이 남아 있다');
+  const home = SRC.slice(SRC.indexOf('async function loadHomeProdPlan() {'), SRC.indexOf('// ─── PRODUCTION ───'));
+  assert.ok(home.includes('loadFgPlanCards()') && home.includes('s.safetyPctNow'), '홈도 같은 계산·같은 % 를 쓴다');
+});
+
 console.log(ok.map(n => '  ✓ ' + n).join('\n'));
 console.log(`\n✅ 생산량 제안 ${ok.length}건 통과`);
