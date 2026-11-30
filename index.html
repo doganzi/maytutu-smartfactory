@@ -3879,10 +3879,22 @@ async function renderInventoryContent(activeTab) {
       if (l._adj) grouped[code].adjN++;
     });
 
+    // LOT 이상 경고(<fg-lot-anomaly>) — 시작 토스트는 다른 알림(성적서 만료 등)에 몇 초 만에 덮인다(2026-11-30 라이브 확인).
+    //   부풀려진 숫자가 보이는 바로 이 자리에 늘 떠 있어야 사람이 본다. 정리(«삭제» 로 바꾸기)하면 저절로 사라진다.
+    let fgAnomHtml = '';
+    try {
+      const a = fgLotAnomalies(State.finishedGoodsLots || [], await SheetsAPI.getAll('작업지시서').catch(() => []), true);
+      const lines = [...a.dups.map(d => `같은 번호 ${d.n}줄 — ${d.id}${d.sameWo ? ' (같은 작업지시 줄 복사로 보임)' : ''}`),
+                     ...a.woMismatch.map(m => `작업지시와 안 맞음 — ${m.id} (작업지시 ${m.wo || '빈칸'} · ${m.why})`)];
+      if (lines.length) fgAnomHtml = `<div class="card bl-warn" style="margin-bottom:8px"><div class="fs-13 fw-7 c-warn">⚠️ 완제품 LOT 이상 ${lines.length}건 — 아래 재고·안전재고 %가 부풀려졌을 수 있습니다</div>`
+        + `<div class="fs-11 c-txt-l mt-4" style="white-space:pre-line">${HS_ESC(lines.join('\n'))}</div>`
+        + `<div class="fs-11 c-txt-l mt-4">시트를 직접 고치지 말고 관리자에게 알려 주세요 — 실제 생산량을 확인한 뒤 «더보기 › 데이터 정합성 검증» 에서 정리합니다.</div></div>`;
+    } catch (e) { console.warn('[재고] LOT 이상 점검 실패:', e); }
+
     if (Object.keys(grouped).length === 0) {
-      listEl.innerHTML = `<div class="empty-state"><div class="es-icon">🎁</div><div class="es-title">완제품 재고 없음</div></div>`;
+      listEl.innerHTML = fgAnomHtml + `<div class="empty-state"><div class="es-icon">🎁</div><div class="es-title">완제품 재고 없음</div></div>`;
     } else {
-      let html = '';
+      let html = fgAnomHtml;
       Object.entries(grouped).forEach(([code, g]) => {
         // 품목 헤더
         const freezingCount = g.lots.filter(l => (l[9]||'') === '냉동보관중').length;

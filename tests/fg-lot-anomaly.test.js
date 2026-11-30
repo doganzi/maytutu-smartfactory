@@ -125,6 +125,14 @@ t('배선 — 시작 점검·로그인 잔량 보정·검증 화면이 이 블�
   assert.ok(SRC.includes('auditFgLotWoMismatch(fgLots, wos),'), '검증 화면 항목 등록');
 });
 
+t('재고관리 › 완제품 위에 늘 떠 있는 경고 카드 — 시작 토스트는 다른 알림에 덮인다', () => {
+  const a = SRC.indexOf("else if (activeTab === '완제품') {");
+  const body = SRC.slice(a, a + 9000);
+  assert.ok(body.includes('fgLotAnomalies(State.finishedGoodsLots || []'), '완제품 탭이 이상 감지를 돌린다');
+  assert.ok(body.includes('let html = fgAnomHtml;') && body.includes('listEl.innerHTML = fgAnomHtml +'), '재고가 있든 없든 맨 위에 붙는다');
+  assert.ok(body.includes("HS_ESC(lines.join('\\n'))"), '시트 값은 이스케이프');
+});
+
 t('검증 화면은 시트 값(LOT 번호·작업지시 칸)을 HTML 로 해석하지 않는다 — 시트 직접 편집 = 입력 경로', () => {
   const r = fn('function renderAuditResult(');
   assert.ok(r.includes('${HS_ESC(iss.id)}') && r.includes('${HS_ESC(iss.message)}'), '항목 id·설명 이스케이프');
