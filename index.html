@@ -646,14 +646,59 @@ async function generateLotId(prefix, itemCode, expDate, tab, idCol = 0, mfgDate 
   }
 }
 
-// 무결성 점검 (재발 방지) — 완제품LOT lotId(0열) 형식 손상(예: ".0.000"·점들·숫자만) 조기 발견. 비차단(경고만).
+// <fg-lot-anomaly>
+/* 완제품LOT 이상 감지 — ① 같은 LOT 번호가 두 줄 이상 ② 작업지시와 안 맞는 LOT(그 WO 가 다른 LOT 을 가리키거나 WO 가 없음).
+   2026-11-30 실사고: 11/23 시트에서 11/20 LOT 줄을 복사해 번호만 바꾼 두 줄(같은 WO)이 재고를 50봉 부풀렸는데 앱은 몰랐다.
+   liveOnly = 아직 재고인 줄(출하완료·폐기·소진 제외)이 낀 것만 — 옛 4월 기록의 불일치는 끝난 일이라 시작 경보에서 뺀다.
+   삭제·채번예약 줄은 언제나 안 본다(삭제된 중복은 정리된 것이다). 순수 함수 — 시험: tests/fg-lot-anomaly.test.js */
+const FG_LOT_GONE = ['출하완료', '폐기', '소진', '삭제', '채번예약'];
+function fgLotAnomalies(fgLots, wos, liveOnly) {
+  const base = (fgLots || []).filter(l => l && l[0] && !['삭제', '채번예약'].includes(l[9]));
+  const isLive = l => !FG_LOT_GONE.includes(l[9]);
+  const woById = new Map((wos || []).filter(w => w && w[0] && w[12] !== '삭제').map(w => [w[0], w]));
+  const byId = new Map();
+  base.forEach(l => { const a = byId.get(l[0]) || []; a.push(l); byId.set(l[0], a); });
+  const dups = [];
+  for (const [id, arr] of byId) {
+    if (arr.length < 2 || (liveOnly && !arr.some(isLive))) continue;
+    // 같은 WO 가 두 줄 = 동시 채번(서로 다른 WO)이 아니라 줄 복사다 — 자동 분리하면 원래 WO 연결이 망가진다
+    dups.push({ id, n: arr.length, sameWo: new Set(arr.map(l => l[7] || '')).size < arr.length });
+  }
+  const woMismatch = [], seen = new Set();
+  for (const l of base) {
+    if (liveOnly && !isLive(l)) continue;
+    const woId = l[7] || '', w = woById.get(woId);
+    const why = !w ? '작업지시 없음' : (w[14] && w[14] !== l[0] ? `작업지시의 LOT 은 ${w[14]}` : '');   // WO[14] 빈칸 = 옛 기록 → 안 본다
+    if (!why || seen.has(l[0] + '|' + woId)) continue;
+    seen.add(l[0] + '|' + woId);
+    woMismatch.push({ id: l[0], wo: woId, why });
+  }
+  return { dups, woMismatch };
+}
+/** 같은 번호가 두 줄 이상인 LOT ID 집합 — 번호로 줄을 고치는 보정(updateRow = 첫 줄만)이 엉뚱한 줄을 건드리지 않게 거른다. */
+function fgLotDupIdSet(fgLots) {
+  const n = new Map();
+  (fgLots || []).forEach(l => { if (l && l[0] && !['삭제', '채번예약'].includes(l[9])) n.set(l[0], (n.get(l[0]) || 0) + 1); });
+  return new Set([...n].filter(([, c]) => c > 1).map(([id]) => id));
+}
+// </fg-lot-anomaly>
+
+// 무결성 점검 (재발 방지) — 완제품LOT lotId(0열) 형식 손상(예: ".0.000"·점들·숫자만) + 중복 번호·작업지시 불일치(<fg-lot-anomaly>) 조기 발견. 비차단(경고만).
 async function _checkFgLotIdIntegrity() {
   try {
-    const rows = await SheetsAPI.getAll('완제품LOT');
+    const [rows, wos] = await Promise.all([SheetsAPI.getAll('완제품LOT'), SheetsAPI.getAll('작업지시서').catch(() => [])]);
     const bad = rows.filter(r => { const id = String(r[0] || ''); return r[1] && id && (!/[A-Za-z]/.test(id) || !id.includes('-')); });
     if (bad.length) {
       console.error('[무결성] 완제품LOT lotId 손상 ' + bad.length + '건:', bad.map(r => r[0]).slice(0, 12));
       if (typeof toast === 'function') toast('⚠️ 완제품LOT lotId 형식 손상 ' + bad.length + '건 감지 — 관리자 확인 필요', 'warn', 6000);
+    }
+    const a = fgLotAnomalies(rows, wos, true);
+    if (a.dups.length || a.woMismatch.length) {
+      const ids = [...new Set([...a.dups.map(d => d.id), ...a.woMismatch.map(m => m.id)])];
+      console.error('[무결성] 완제품LOT 이상 — 중복:', a.dups, '작업지시 불일치:', a.woMismatch);
+      if (typeof toast === 'function') toast(`⚠️ 완제품 LOT 이상 ${ids.length}건(${ids.slice(0, 2).join(', ')}${ids.length > 2 ? ' 외' : ''}) — `
+        + `${a.dups.length ? `같은 번호 중복 ${a.dups.length}건 · ` : ''}${a.woMismatch.length ? `작업지시와 안 맞는 LOT ${a.woMismatch.length}건 · ` : ''}`
+        + '재고·안전재고 %가 부풀려질 수 있습니다. 시트를 직접 고치지 말고 관리자에게 알려 주세요(더보기 › 데이터 정합성 검증)', 'warn', 9000);
     }
   } catch (e) { console.warn('[무결성] lotId 점검 실패', e.message); }
 }
@@ -6925,6 +6970,7 @@ async function runDataAudit() {
       auditPhantomRenumberRows(fgLots, fgIndivs, wos),
       auditStaleReserved(fgLots, wos),
       auditWoFgLotLink(wos, fgLots),
+      auditFgLotWoMismatch(fgLots, wos),
       auditWoStatusStep(wos, records),
       auditOrphanRecords(wos, records),
     ];
@@ -7081,6 +7127,7 @@ function auditRmLotCanceled(rmLots, rmIndivs) {
 
 function auditFgLotRemain(fgLots, fgIndivs) {
   const issues = [];
+  const dupIds = fgLotDupIdSet(fgLots);   // 같은 번호 두 줄 — 번호로 고치면 첫 줄만 바뀐다(<fg-lot-anomaly>). 중복부터 정리해야 한다
   for (const lot of fgLots) {
     const lotId = lot[0];
     const status = lot[9]||'';
@@ -7090,8 +7137,8 @@ function auditFgLotRemain(fgLots, fgIndivs) {
     if (dbRemain !== active.length) {
       issues.push({
         id: lotId,
-        message: `잔량 ${dbRemain}개 → 실제 활성 ${active.length}개`,
-        autoFix: async () => {
+        message: `잔량 ${dbRemain}개 → 실제 활성 ${active.length}개${dupIds.has(lotId) ? ' · ⛔ 같은 번호가 여러 줄이라 자동 수정 안 함(«중복 LOT ID» 먼저 정리)' : ''}`,
+        autoFix: dupIds.has(lotId) ? undefined : async () => {
           await SheetsAPI.updateRow('완제품LOT', 0, lotId, { 8: String(active.length) });
         }
       });
@@ -7137,6 +7184,16 @@ function auditWoFgLotLink(wos, fgLots) {
     }
   }
   return { name: 'WO ↔ 완제품 LOT 연결', desc: '출하 단계 WO의 fgLotId 가 실제 LOT으로 존재해야 함', issues };
+}
+
+/* 작업지시와 안 맞는 LOT — 재고인 LOT 의 WO 가 다른 LOT 을 가리키거나 WO 가 없다(시트 직접 편집·복사 의심 · <fg-lot-anomaly>).
+   자동 수정 없음 — 어느 쪽이 실물인지는 현장만 안다. 출하완료·폐기·소진 줄은 끝난 일이라 안 본다. */
+function auditFgLotWoMismatch(fgLots, wos) {
+  const issues = fgLotAnomalies(fgLots, wos, true).woMismatch.map(m => ({
+    id: m.id,
+    message: `LOT 의 작업지시 ${m.wo || '(빈칸)'} — ${m.why}. 앱 승인 없이 시트에서 만들어진 줄일 수 있습니다(생산·CCP 기록 확인 필요)`,
+  }));
+  return { name: '작업지시와 안 맞는 완제품 LOT', desc: '재고 LOT 의 WO 가 그 LOT 을 가리켜야 함 — 시트 직접 편집으로 만든 LOT 감지', issues };
 }
 
 function auditWoStatusStep(wos, records) {
@@ -7208,10 +7265,25 @@ function auditDuplicateLotIds(rmLots, fgLots, rmIndivs, fgIndivs, wos) {
       }).join('\n');
       const myIndivCount = (g.indivs || []).filter(iv => iv[1] === id).length;
       const isFG = g.tab === '완제품LOT';
+      // 자동 분리는 «서로 다른 WO 가 동시에 같은 번호를 받은» 경우에만 맞다(각 WO 가 이 번호를 가리키고, 개별이 WO 수만큼 있다).
+      //   같은 WO 가 두 줄이거나 WO 가 다른 LOT 을 가리키면 = 시트에서 줄을 복사한 것(2026-11-30 실사고). 그때 분리하면
+      //   멀쩡한 WO 의 LOT 연결을 빈 새 LOT 으로 바꿔 버린다 → 막고 사람 확인으로 돌린다.
+      let splitBlock = '';
+      if (isFG) {
+        const woIds = arr.map(r => r[g.woCol] || '');
+        const woById = new Map((wos || []).filter(w => w && w[0] && w[12] !== '삭제').map(w => [w[0], w]));
+        const needIndivs = arr.reduce((s, r) => s + (parseInt(r[10]) || 0), 0);
+        if (new Set(woIds).size < woIds.length) splitBlock = '같은 작업지시가 두 줄 이상 — 동시 채번이 아니라 시트 줄 복사로 보입니다';
+        else if (woIds.some(w => !woById.has(w) || woById.get(w)[14] !== id)) splitBlock = '작업지시가 이 LOT 번호를 가리키지 않습니다(작업지시 없음 또는 다른 LOT)';
+        else if (myIndivCount < needIndivs) splitBlock = `개별이 ${myIndivCount}건뿐이라(필요 ${needIndivs}건) 줄마다 나눌 수 없습니다`;
+      }
       issues.push({
         id,
-        message: `${g.tab}에 ${arr.length}건 중복 row · 개별 ID ${myIndivCount}건 묶임\n${detail}\n\n자동 분리: 첫 row 유지, 2번째 이후를 새 일련번호(-002, -003...)로 분리.\n${isFG ? '완제품개별은 시트 append 순서 가정으로 packCount 기준 분리.' : ''}`,
-        autoFix: isFG ? async () => { await autoSplitDupFgLot(id); } : undefined
+        message: `${g.tab}에 ${arr.length}건 중복 row · 개별 ID ${myIndivCount}건 묶임\n${detail}\n\n`
+          + (splitBlock
+            ? `⛔ 자동 분리 막음 — ${splitBlock}. 실제 생산량을 현장에 확인한 뒤 남길 줄을 정하고, 나머지 줄은 상태를 «삭제» 로 바꿔 정리하세요.`
+            : `자동 분리: 첫 row 유지, 2번째 이후를 새 일련번호(-002, -003...)로 분리.\n${isFG ? '완제품개별은 시트 append 순서 가정으로 packCount 기준 분리.' : ''}`),
+        autoFix: isFG && !splitBlock ? async () => { await autoSplitDupFgLot(id); } : undefined
       });
     }
   }
@@ -18741,8 +18813,12 @@ async function initApp() {
         }
 
         // 완제품 LOT: remainQty = 활성개별수(냉동보관중+출하가능)
+        //   같은 번호가 두 줄이면 건너뛴다 — updateRow 는 번호로 첫 줄만 고쳐서 둘째 줄 잔량이 영영 안 맞았다(2026-11-30 · <fg-lot-anomaly>).
+        //   중복은 시작 경보(_checkFgLotIdIntegrity)와 정합성 검증 화면이 사람에게 넘긴다.
+        const fgDupIds = fgLotDupIdSet(fgLots);
         for (const lot of fgLots) {
           const lotId = lot[0];
+          if (fgDupIds.has(lotId)) continue;
           const dbRemain = parseInt(lot[8]) || 0;
           const active = fgIndivs.filter(iv => iv[1] === lotId && ['냉동보관중','출하가능'].includes(iv[3]));
           if (dbRemain !== active.length) {
