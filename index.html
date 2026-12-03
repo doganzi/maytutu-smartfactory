@@ -1035,6 +1035,32 @@ const Auth = {
     }
   },
 
+  /** <role-refresh> 부팅마다 «누구인가·무슨 역할인가» 를 다시 확인한다(백그라운드).
+      옛날엔 mt_user(첫 로그인 때 저장한 이메일·역할)를 그대로 믿어, 시트에서 역할을 admin 으로 바꿔도
+      폰은 계속 «작업자» 화면이었다 — 승인자에게 «승인대기» 목록이 안 뜸(2026-12-03 이종훈 폰).
+      서버 세션(90일)이 다른 계정으로 바뀐 경우도 같은 길로 바로잡는다. 바뀌었으면 지금 화면을 다시 그린다. */
+  async refreshIdentity() {
+    if (!State.user || !State.token) return;
+    const before = (State.user.email || '') + '|' + (State.realRole || State.user.role || '');
+    try {
+      const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: `Bearer ${State.token}` } });
+      if (res.ok) {
+        const d = await res.json();
+        if (d && d.email && d.email !== State.user.email) {
+          localStorage.removeItem('mt_role_preview');
+          State.user = { email: d.email, name: d.name, picture: d.picture, role: 'worker' };
+        }
+      }
+    } catch (e) { return; }   // 네트워크 실패 — 저장된 값으로 계속(다음 부팅에 다시)
+    await this.checkRole();   // 사용자 탭을 새로 읽는다(미등록이면 기존대로 로그아웃)
+    if (!State.user) return;
+    const after = State.user.email + '|' + (State.realRole || State.user.role || '');
+    if (after !== before) {
+      toast('계정 권한이 바뀌어 화면을 새로 불러옵니다', 'info', 2500);
+      Router.go(State.currentScreen && State.currentScreen !== 'login' ? State.currentScreen : 'dashboard');
+    }
+  },
+
   async checkRole() {
     try {
       const users = await SheetsAPI.getAll('사용자');
@@ -18750,6 +18776,9 @@ async function initApp() {
     if (!ShipApprovePush.consumeGo() && !restoreLastScreen()) {
       Router.go('dashboard');
     }
+
+    // <role-refresh> 저장된 이메일·역할(mt_user)을 그대로 믿지 않고 시트에서 다시 확인 — 바뀌었으면 화면을 다시 그린다
+    if (savedUser) Auth.refreshIdentity().catch(e => console.warn('[role-refresh]', e));
 
     // LiveSync 초기화 — PC↔모바일 실시간 동기화
     LiveSync.init();

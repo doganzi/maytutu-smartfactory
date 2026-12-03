@@ -197,6 +197,8 @@ HACCP 감사 바인더로 들어가므로 번호가 기준서와 다르면 심�
 - `출하기록`(봉 하나 = 한 행 · 옛 출하 창은 12열 · 송도 직배는 15열): [0]=shipId(`SHP-YYYYMMDD-NNN`), [1]=lotId, [2]=indivId, [3]=customer(옛 출하 창 = 출하 메모·기본 «직접 출하» / 송도 직배 = 송도직영점), [4]=qty, [5]=unit, [6]=shipDt, [7]=shipper,
   [8]~[11]=냉동창고 온도 스탬프, **[12]=전표번호(송도 직배 `D-YYYYMMDD-송도` · 옛 출하 창은 빈칸) · [13]=받는 방식(직배) · [14]=받는 곳(송도직영점)** — M~O 열 제목은 비어 있을 때만 앱이 채운다. DB 조회 정의(`DB_SHEETS`)는 12열 그대로(폭 검사 때문)
 - `사용자`: [0]=email [1]=name [2]=role(admin/worker…) [3]=phone [4]=createdAt **[5]=알림**(쉼표구분 낱말 — `출하승인` = 출하승인 푸시를 받는 관리자). 앱은 읽기만 한다
+  - 🔐 **역할은 부팅마다 다시 읽는다**(`Auth.refreshIdentity` · `// <role-refresh>` · 2026-12-03). 옛 부팅은 mt_user(첫 로그인 때 저장한 역할)를 그대로 믿어,
+    시트가 admin 인데 폰·크롬이 «작업자» 화면 → 승인자에게 «승인대기» 목록이 안 떴다. role 은 **정확히 `admin`** 이어야 관리자다(`worker,admin` 은 작업자로 본다). 검증 `node tests/role-refresh.test.js`
 - `푸시구독`(앱이 자동 생성): subId · email · endpoint · p256dh · auth · device · active(TRUE/빈칸) · topics(`ship_approve`) · createdAt · updatedAt — ERP 가 머리글 이름으로 읽는다
 - `완제품품목`: [8]=packsPerBox, [10]~[17]=규제정보(`FG_EXT`), **[18]=공급단가(원/봉·VAT 제외)** — 손익 매출의 유일한 단가 소스
 - `원재료품목`: [13]=매입단가(원/기본단위) — ERP `SmartFactoryKpi.rawInventory()` 도 이 칸을 읽는다. 입고(QR)·구매주문 수령에서 단가를 적으면 이 칸도 그 값으로 바뀐다
