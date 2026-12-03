@@ -103,6 +103,21 @@ const USERS = [[A, '가', 'admin'], [B, '나', 'worker']];
     assert.deepStrictEqual(f.log.renders, []);
   });
 
+  await t('⑦ 옛 역할로 시작한 그리기가 끝난 뒤에 다시 그린다(늦게 끝난 옛 화면이 덮지 않게)', async () => {
+    const e = makeEnv({ saved: { email: A, role: 'worker' }, tokenEmail: A, users: USERS });
+    let finish; e.State._renderP = new Promise((r) => { finish = r; });
+    const run = e.Auth.refreshIdentity();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepStrictEqual(e.log.renders, [], '옛 그리기가 안 끝났는데 다시 그렸다 — 옛 화면이 나중에 덮는다');
+    finish(); await run;
+    assert.deepStrictEqual(e.log.renders, ['production']);
+    const rej = makeEnv({ saved: { email: A, role: 'worker' }, tokenEmail: A, users: USERS });
+    rej.State._renderP = Promise.reject(new Error('render failed'));
+    await rej.Auth.refreshIdentity();
+    assert.deepStrictEqual(rej.log.renders, ['production'], '옛 그리기가 실패해도 다시 그려야 한다');
+    assert.ok(SRC.includes('State._renderP = renderer(params);'), 'Router.render 가 그리기 약속을 남기지 않는다');
+  });
+
   await t('⑥ 부팅 배선', async () => {
     assert.ok(SRC.includes("if (savedUser) Auth.refreshIdentity().catch(e => console.warn('[role-refresh]', e));"));
     const boot = SRC.indexOf("if (savedUser) Auth.refreshIdentity()");

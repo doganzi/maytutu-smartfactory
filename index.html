@@ -1056,6 +1056,9 @@ const Auth = {
     if (!State.user) return;
     const after = State.user.email + '|' + (State.realRole || State.user.role || '');
     if (after !== before) {
+      // 옛 역할로 시작한 그리기가 시트를 늦게 받아 새 화면을 덮어쓴다(라이브 실측: 머리 «관리자» · 본문 «내 작업»).
+      // 그 그리기가 끝나길 기다린 뒤 다시 그린다.
+      try { await State._renderP; } catch (e) {}
       toast('계정 권한이 바뀌어 화면을 새로 불러옵니다', 'info', 2500);
       Router.go(State.currentScreen && State.currentScreen !== 'login' ? State.currentScreen : 'dashboard');
     }
@@ -1753,7 +1756,7 @@ const Router = {
     // Render screen
     const renderer = Screens[s];
     if (renderer) {
-      renderer(params);
+      State._renderP = renderer(params);   // <role-refresh> 역할이 바뀌면 이 그리기가 끝난 뒤 다시 그린다(늦게 끝난 옛 화면이 덮지 않게)
     } else {
       renderHeader(s, '준비 중');
       $id('content').innerHTML = `<div class="empty-state"><div class="es-icon">🚧</div><div class="es-title">준비 중</div><div class="es-desc">${s} 화면은 준비 중입니다</div></div>`;
