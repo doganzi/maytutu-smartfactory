@@ -46,18 +46,23 @@ function annotateFgCodeCorrection(apply = false) {
     for (const { tab, sheet, targets } of plans) {
       console.log(JSON.stringify({ tab, count: targets.length, ids: targets.map(target => target.id) }));
       if (apply !== true) continue;
-      for (const { cell, code, corrected, rowNumber, original } of targets) {
+      for (const { rowNumber, original } of targets) {
         const current = sheet.getRange(rowNumber, 1, 1, original.length).getDisplayValues()[0];
         if (!original.every((value, i) => value === current[i])) {
           throw new Error(tab + ' 행이 조회 후 변경되었습니다. 미리보기부터 다시 실행하세요');
         }
+      }
+    }
+    if (apply !== true) return;
+    for (const { targets } of plans) {
+      for (const { cell, code, corrected } of targets) {
         const oldNote = cell.getNote();
         if (oldNote.includes('코드 정정 12/04')) continue;
         const note = `코드 정정 12/04: ${code} → ${corrected} (당시 기록값 보존)`;
         cell.setNote(oldNote ? oldNote + '\n' + note : note);
       }
     }
-    if (apply === true) SpreadsheetApp.flush();
+    SpreadsheetApp.flush();
   } finally {
     if (lock) lock.releaseLock();
   }

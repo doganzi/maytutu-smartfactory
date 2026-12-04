@@ -13135,11 +13135,16 @@ async function startWorkOrder() {
   try {
     showLoading();
     const sop = State.sops.find(s => s[0] === _selectedSopId);
+    if (!sop) throw new Error('선택한 SOP를 찾을 수 없습니다');
     const [productCode, productName] = workOrderProduct(sop);
     const request = State.productionRequests.find(r => r[0] === reqId);
-    if (reqId && ['FG008', 'FG009'].includes(productCode) &&
-        (request?.[1] !== productCode || correctedDoughProduct(String(request[2] || '').trim())?.[0] !== productCode)) {
-      throw new Error('생산요청의 품목 코드와 이름이 SOP 제품과 일치하는지 확인하세요');
+    if (reqId) {
+      if (!request) throw new Error('선택한 생산요청을 찾을 수 없습니다');
+      const requestProduct = correctedDoughProduct(String(request[2] || '').trim());
+      const isDoughOrder = DOUGH_PRODUCTS.some(([code]) => code === productCode || code === request[1]);
+      if ((isDoughOrder || requestProduct) && (request[1] !== productCode || requestProduct?.[0] !== productCode)) {
+        throw new Error('생산요청의 품목 코드와 이름이 SOP 제품과 일치하는지 확인하세요');
+      }
     }
     const woId = await generateSeqId('WO', '작업지시서');
 
