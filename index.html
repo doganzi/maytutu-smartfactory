@@ -9292,7 +9292,7 @@ Screens['bom-calc'] = async () => {
       SheetsAPI.getAll('원재료품목').catch(() => []),
       SheetsAPI.getAll('원재료LOT').catch(() => [])
     ]);
-    const activeSops = sops.filter(s => s[4] === '활성');
+    const activeSops = sops.filter(s => s[4] === '활성').map(correctedSop);
     State._bom = { recipes, rmItems, rmLots };
     const defaultSop = activeSops.find(s => s[0] === 'SOP-002')?.[0] || activeSops[0]?.[0] || '';
 
@@ -9515,7 +9515,7 @@ function renderBomResult() {
 // ─── SOP LIST ───
 Screens['sop-list'] = async () => {
   renderHeader('SOP 관리', '표준작업절차서', { back: 'more' });
-  try { State.sops = await SheetsAPI.getAll('SOP').catch(() => []); } catch(e) {}
+  try { State.sops = (await SheetsAPI.getAll('SOP').catch(() => [])).map(correctedSop); } catch(e) {}
   const activeSopList = State.sops.filter(s => s[4] === '활성');
 
   $id('content').innerHTML = `
@@ -12739,7 +12739,7 @@ Screens['wo-create'] = async () => {
   renderHeader('작업지시서 생성', 'SOP 선택 → 수량·단위 설정 → 시작', { back: 'production' });
 
   try {
-    if (!State.sops.length) State.sops = await SheetsAPI.getAll('SOP').catch(() => []);
+    if (!State.sops.length) State.sops = (await SheetsAPI.getAll('SOP').catch(() => [])).map(correctedSop);
     if (!State.sopRecipes.length) State.sopRecipes = await SheetsAPI.getAll('SOP레시피').catch(() => []);
     if (!State.sopSteps.length) State.sopSteps = await SheetsAPI.getAll('SOP공정단계').catch(() => []);
     State.productionRequests = await SheetsAPI.getAll('생산요청').catch(() => []);
@@ -13092,6 +13092,36 @@ function updateWOBomCheck() {
   `;
 }
 
+// <wo-product>
+const DOUGH_PRODUCTS = [
+  ['FG008', '붕어빵 반죽'],
+  ['FG009', '땅콩빵 반죽']
+];
+
+function correctedDoughProduct(name) {
+  return DOUGH_PRODUCTS.find(([, canonical]) => name === canonical || name === canonical.replace(' 반죽', ''));
+}
+
+function correctedSop(sop) {
+  const product = correctedDoughProduct(String(sop[1] || '').replace(/\s*제조$/, '').trim());
+  if (!product) return sop;
+  const corrected = sop.slice();
+  corrected[1] = product[1] + (/제조\s*$/.test(sop[1]) ? ' 제조' : '');
+  corrected[2] = product[0];
+  return corrected;
+}
+
+function workOrderProduct(sop) {
+  const corrected = sop && correctedSop(sop);
+  const code = corrected?.[2] || 'FG002';
+  const name = corrected?.[1]?.replace('제조', '').trim() || '앙호두 (호두과자 전용반죽)';
+  if (DOUGH_PRODUCTS.some(([target, canonical]) => target === code && canonical !== name)) {
+    throw new Error('SOP 제품명을 확인하세요 (붕어빵 반죽 또는 땅콩빵 반죽)');
+  }
+  return [code, name];
+}
+// </wo-product>
+
 async function startWorkOrder() {
   if (!acquireLock('startWorkOrder')) return;
   const qty = parseFloat($id('wo-qty')?.value) || 0;
@@ -13104,11 +13134,17 @@ async function startWorkOrder() {
 
   try {
     showLoading();
-    const woId = await generateSeqId('WO', '작업지시서');
     const sop = State.sops.find(s => s[0] === _selectedSopId);
+    const [productCode, productName] = workOrderProduct(sop);
+    const request = State.productionRequests.find(r => r[0] === reqId);
+    if (reqId && ['FG008', 'FG009'].includes(productCode) &&
+        (request?.[1] !== productCode || correctedDoughProduct(String(request[2] || '').trim())?.[0] !== productCode)) {
+      throw new Error('생산요청의 품목 코드와 이름이 SOP 제품과 일치하는지 확인하세요');
+    }
+    const woId = await generateSeqId('WO', '작업지시서');
 
     await SheetsAPI.append('작업지시서', [
-      woId, _selectedSopId, reqId, sop?.[2] || 'FG002', sop?.[1]?.replace('제조','').trim() || '앙호두 (호두과자 전용반죽)',
+      woId, _selectedSopId, reqId, productCode, productName,
       totalKg, `${unitSize}kg`, qty, State.user?.email,
       formatDateTime(), '', '', '진행중', '0', '', '', '', '', ''
     ]);
