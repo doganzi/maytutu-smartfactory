@@ -348,5 +348,37 @@ t('재고관리 › 완제품 머리 카드는 <prod-plan> 을 읽는다 — 옛
   assert.ok(home.includes('loadFgPlanCards()') && home.includes('s.safetyPctNow'), '홈도 같은 계산·같은 % 를 쓴다');
 });
 
+/* ── 7. 고정 안전재고 (2026-12-07 · <fg-safety-fixed>) ─────────────────────────
+   붕어빵 반죽 60봉 = 대표 확정 · 땅콩빵 반죽 = 임시. 공유 블록은 그대로 두고 안전주수 = 봉 ÷ 주 수요로 넘긴다. */
+const fa = SRC.indexOf('// <fg-safety-fixed>'), fb = SRC.indexOf('// </fg-safety-fixed>');
+t('고정 안전재고 — 붕어빵 60봉(대표 확정) · 12/7 라이브(주 20봉 · 재고 60봉 → 100% · 이번 주 50봉 권장)', () => {
+  assert.ok(fa !== -1 && fb > fa, '<fg-safety-fixed> 블록을 찾지 못함');
+  vm.runInContext(SRC.slice(fa, fb), ctx);
+  const FIX = vm.runInContext('FG_SAFETY_FIXED', ctx), swOf = vm.runInContext('fgSafetyWeeks', ctx);
+  assert.strictEqual(FIX.FG009.packs, 60, '붕어빵 반죽 안전재고가 대표 확정 60봉이 아니다');
+  assert.strictEqual(FIX.FG008.tag, '임시', '땅콩빵 반죽은 임시값이다');
+  assert.strictEqual(swOf('FG002', 314.25), undefined, '전용반죽은 자동(4주 평균 × 2주) 그대로');
+  assert.strictEqual(swOf('FG009', 0), undefined, '수요가 없으면 고정값도 넘기지 않는다(0 나눗셈 금지)');
+  const sw = swOf('FG009', 20);
+  const s = buildPlanChartSeries({ useEvents: [], prodEvents: [], stockNow: 60, pendingPacks: 0, demand: 20, asOf: AS_OF, safetyWeeks: sw });
+  assert.strictEqual(s.safety[0], 60, '안전재고선 = 고정 60봉');
+  assert.strictEqual(s.safetyPctNow, 100, '60 ÷ 60 = 100%');
+  const p = calcProductionPlan({ series: [{ week: 0, packs: 22 }, { week: 1, packs: 18 }], stock: 60, pending: 0, safetyWeeks: sw });
+  assert.strictEqual(p.safetyLine, 60, '권장 계산의 안전재고선도 60봉');
+  assert.strictEqual(p.batches, 1, '(60 + 20) − 60 = 20봉 → 50봉 1배치');
+  const s8 = buildPlanChartSeries({ useEvents: [], prodEvents: [], stockNow: 32, pendingPacks: 0, demand: 9, asOf: AS_OF, safetyWeeks: swOf('FG008', 9) });
+  assert.strictEqual(s8.safety[0], FIX.FG008.packs, '땅콩빵 안전재고선 = 임시값');
+  if (process.env.ERP_BOARD) {   // ERP_BOARD=<erp app/js/factory-board.js> — 두 화면이 같은 값을 말하는지
+    const erp = fs.readFileSync(process.env.ERP_BOARD, 'utf8');
+    for (const [code, f] of Object.entries(FIX)) assert.ok(new RegExp(code + ': \\{ packs: ' + f.packs + ', tag: "' + f.tag + '"').test(erp), code + ' 안전재고가 ERP 와 다르다');
+  }
+});
+
+t('고정 안전재고는 계획 카드 한 곳(loadFgPlanCards)에서만 넘긴다 — 홈·재고관리 카드가 같은 값', () => {
+  const body = SRC.slice(SRC.indexOf('async function loadFgPlanCards() {'), SRC.indexOf('async function loadHomeProdPlan() {'));
+  assert.ok(/calcProductionPlan\(\{ series, stock, pending, safetyWeeks: sw \}\)/.test(body), '권장 계산에 고정 안전주수를 안 넘긴다');
+  assert.ok(/demand: plan\.demand, asOf, safetyWeeks: sw \}\)/.test(body), '그래프에 고정 안전주수를 안 넘긴다');
+});
+
 console.log(ok.map(n => '  ✓ ' + n).join('\n'));
 console.log(`\n✅ 생산량 제안 ${ok.length}건 통과`);

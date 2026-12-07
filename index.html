@@ -3018,6 +3018,21 @@ function planSvgChart(s) {
   </svg>`;
 }
 
+// <fg-safety-fixed>
+/** 품목별 고정 안전재고(봉) — 여기 있는 품목은 «최근 4주 평균 × 2주» 대신 이 봉 수를 쓴다(2026-12-07 사용자 지시).
+    붕어빵 반죽 60봉 = 대표 확정 · 땅콩빵 반죽 20봉 = 판로가 없어 임시 — 판로가 정해지면 다시 정한다. 없는 품목(전용반죽)은 종전대로 자동.
+    ⚠️ ERP 공장 현황(maytutu-erp app/js/factory-board.js 의 SAFETY_FIXED)과 **같은 값**이어야 한다 — 한쪽만 고치면 두 화면이 다른 숫자를 말한다.
+    공유 블록(<prod-plan>)은 고치지 않고 안전주수 = 봉 수 ÷ 주 수요로 넘겨 그래프 안전선·%·권장 생산이 같은 값을 쓴다. */
+const FG_SAFETY_FIXED = {
+  FG009: { packs: 60, tag: '고정', note: '대표 확정 2026-12-07' },
+  FG008: { packs: 20, tag: '임시', note: '판로 미정 — 임시값 2026-12-07' },
+};
+function fgSafetyWeeks(code, demand) {
+  const f = FG_SAFETY_FIXED[String(code)], d = parseFloat(demand);
+  return f && d > 0 ? f.packs / d : undefined;
+}
+// </fg-safety-fixed>
+
 /** 완제품 품목별 생산 계획 카드 — 홈 그래프와 재고관리 › 완제품 머리 카드가 **이 한 벌만** 읽는다
     (두 화면이 다른 숫자를 말하지 않게 · 2026-11-30 ERP 공장 06 «안전재고 대비 %» 와 맞춤).
     반환: [{ code, name, kgPer, src, plan, chart, adjN }] — 판매·출하 이력이 없어 수요를 못 내는 품목은 빠진다. 읽기 실패는 던진다. */
@@ -3051,8 +3066,11 @@ async function loadFgPlanCards() {
       const stock = liveLots.reduce((a, l) => a + (lotAdj.has(l[0]) ? lotAdj.get(l[0]).after : (parseFloat(l[8]) || 0)), 0);   // ERP 가 고친 LOT 잔량이 이긴다
       const pending = wos.filter(w => w && w[3] === code && ['냉동보관중', '진행중'].includes(w[12]))
         .reduce((a, w) => a + (parseFloat(w[7]) || 0), 0);
-      const plan = calcProductionPlan({ series: planWeeklySeries(saleEv.length ? saleEv : shipEv, asOf), stock, pending });
-      if (!plan) continue;
+      const series = planWeeklySeries(saleEv.length ? saleEv : shipEv, asOf);
+      const plan0 = calcProductionPlan({ series, stock, pending });
+      if (!plan0) continue;
+      const sw = fgSafetyWeeks(code, plan0.demand), fixed = sw ? FG_SAFETY_FIXED[String(code)] : null;   // 고정 안전재고면 같은 수요로 한 번 더(목표·권장이 고정값을 따른다)
+      const plan = sw ? calcProductionPlan({ series, stock, pending, safetyWeeks: sw }) : plan0;
       const prodAdj = ErpAdj.applyDay(lots.filter(l => l && l[1] === code && l[5] && !['폐기', '삭제'].includes(l[9]))
         .map(l => ({ date: l[5], packs: parseFloat(l[10]) || parseFloat(l[3]) || 0 })), adjs, 'prod', code);
       const prodEv = prodAdj.events;
@@ -3062,8 +3080,9 @@ async function loadFgPlanCards() {
       const lastAt = appr.length ? String(appr[appr.length - 1][16]) : '';
       const lastAppr = lastAt ? { at: lastAt, packs: appr.filter(w => String(w[16]) === lastAt).reduce((a, w) => a + (parseFloat(w[7]) || 0), 0) } : null;
       const chart = buildPlanChartSeries({ useEvents: shipEv, prodEvents: prodEv, stockNow: stock, pendingPacks: pending,
-        lastApproved: lastAppr, demand: plan.demand, asOf });
-      if (chart) cards.push({ code, name: it[1] || code, kgPer: parseFloat(it[4]) || 5, src, plan, chart, adjN });
+        lastApproved: lastAppr, demand: plan.demand, asOf, safetyWeeks: sw });
+      if (chart && fixed) chart.safetyWeeks = Math.round(chart.safetyWeeks * 10) / 10;   // 주수는 그래프 이름표(«안전재고 3주 · 60봉»)에만 쓰인다 — %·선은 이미 셈
+      if (chart) cards.push({ code, name: it[1] || code, kgPer: parseFloat(it[4]) || 5, src, plan, chart, adjN, fixed });
     }
     return cards;
 }
@@ -3086,7 +3105,7 @@ async function loadHomeProdPlan() {
         <div class="card">
           <div class="fs-14 fw-6">${c.name}${c.adjN ? ` <span class="badge badge-info erp-adj" style="font-size:10px;padding:1px 6px" title="ERP 공장 화면에서 고친 LOT 잔량·그날 생산/출하를 겹쳐 그렸습니다(원본 기록은 그대로)">${ERP_ADJ.LABEL} ${c.adjN}건</span>` : ''}</div>
           <div class="fs-11 c-txt-l" style="margin:2px 0 2px">지금 <b>${Math.round(s.availNow)}봉</b> · 안전재고 대비 <b class="${s.safetyPctNow < 100 ? 'c-err' : 'c-suc'}">${s.safetyPctNow}%</b>
-            (출하승인 ${Math.round(s.approvedNow)}${s.pendingNow > 0 ? ` + <span class="c-warn">생산중 ${Math.round(s.pendingNow)}</span>` : ''}) · 예측 소비 <b>${Math.round(p.demand)}봉/주</b>${tr == null ? '' : ` · 최근 4주 ${tr >= 0 ? '↑' : '↓'}${Math.abs(tr * 100).toFixed(0)}%`}</div>
+            · 안전재고 <b>${s.safety[0]}봉</b>${c.fixed ? `(${c.fixed.tag})` : ''} (출하승인 ${Math.round(s.approvedNow)}${s.pendingNow > 0 ? ` + <span class="c-warn">생산중 ${Math.round(s.pendingNow)}</span>` : ''}) · 예측 소비 <b>${Math.round(p.demand)}봉/주</b>${tr == null ? '' : ` · 최근 4주 ${tr >= 0 ? '↑' : '↓'}${Math.abs(tr * 100).toFixed(0)}%`}</div>
           <div class="fs-11 c-txt-l" style="margin-bottom:6px">${key}${s.lastApproved ? ` · 최종 출하승인 ${s.lastApproved.at.slice(5, 16)} · ${s.lastApproved.packs}봉` : ''}</div>
           ${planSvgChart(s)}
         </div>`;
@@ -3934,7 +3953,7 @@ async function renderInventoryContent(activeTab) {
         // 안전재고 대비 — ERP 와 같은 판정(100% 아래면 붉게). 판매·출하 이력이 없어 수요를 못 내면 «—»
         const fp = fgPlanByCode.get(code), sc = fp && fp.chart;
         const safetyHtml = sc
-          ? `안전재고 대비 <span class="${sc.safetyPctNow < 100 ? 'c-err' : 'c-suc'} fw-7">${sc.safetyPctNow}%</span> <span class="fs-10 c-txt-l">(안전재고 ${sc.safety[0]}봉 = 최근 4주 평균 ${fp.src === '실판매' ? '판매' : '출하'} ${Math.round(sc.demand)}봉/주 × ${sc.safetyWeeks}주${sc.pendingNow > 0 ? ` · 생산중 ${Math.round(sc.pendingNow)}봉 포함` : ''})</span>`
+          ? `안전재고 대비 <span class="${sc.safetyPctNow < 100 ? 'c-err' : 'c-suc'} fw-7">${sc.safetyPctNow}%</span> <span class="fs-10 c-txt-l">(안전재고 ${sc.safety[0]}봉 = ${fp.fixed ? `${fp.fixed.tag}값 · ${fp.fixed.note} · 최근 4주 평균 ${fp.src === '실판매' ? '판매' : '출하'} ${Math.round(sc.demand)}봉/주` : `최근 4주 평균 ${fp.src === '실판매' ? '판매' : '출하'} ${Math.round(sc.demand)}봉/주 × ${sc.safetyWeeks}주`}${sc.pendingNow > 0 ? ` · 생산중 ${Math.round(sc.pendingNow)}봉 포함` : ''})</span>`
           : `안전재고 대비 <span class="c-txt-l">—</span> <span class="fs-10 c-txt-l">(판매 이력 없음)</span>`;
         html += `
           <div class="card info-box suc" style="margin-bottom:8px">
