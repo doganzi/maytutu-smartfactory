@@ -139,5 +139,14 @@ t('검증 화면은 시트 값(LOT 번호·작업지시 칸)을 HTML 로 해석�
   assert.ok(!/\$\{iss\.(id|message)\}/.test(r), '이스케이프 안 한 iss.id·iss.message 가 남아 있다');
 });
 
+t('재고관리 › 완제품은 LOT 번호 없는 빈 줄을 건너뛴다 — 2026-12-09 시트 끝 공백 한 칸으로 탭이 빈 화면', () => {
+  const live = LOT('FG-002-261207-270607-002', 'WO-20261207-002', 50, '출하가능', '2026-12-07');
+  const rows = [live, LOT('FG-002-261209-270609-001', 'WO-20261209-001', 0, '채번예약'), [], [], ['', '', '', '', '', '', '', '', ' '], [' ', 'FG002'], null];
+  same(ctx.fgInvLiveLots(rows).map(l => l[0]), ['FG-002-261207-270607-002'], '실제 LOT 한 줄만');
+  same(ctx.fgInvLiveLots(undefined), [], '목록 없음 = 빈 배열');
+  const a = SRC.indexOf("else if (activeTab === '완제품') {");
+  assert.ok(SRC.slice(a, a + 3000).includes('fgInvLiveLots(State.finishedGoodsLots)'), '완제품 탭이 이 거르개를 쓴다');
+});
+
 console.log(ok.map(n => '  ✓ ' + n).join('\n'));
 console.log(`\n✅ 완제품 LOT 이상 감지 ${ok.length}건 통과`);
