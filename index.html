@@ -652,6 +652,12 @@ async function generateLotId(prefix, itemCode, expDate, tab, idCol = 0, mfgDate 
    liveOnly = 아직 재고인 줄(출하완료·폐기·소진 제외)이 낀 것만 — 옛 4월 기록의 불일치는 끝난 일이라 시작 경보에서 뺀다.
    삭제·채번예약 줄은 언제나 안 본다(삭제된 중복은 정리된 것이다). 순수 함수 — 시험: tests/fg-lot-anomaly.test.js */
 const FG_LOT_GONE = ['출하완료', '폐기', '소진', '삭제', '채번예약'];
+/** 재고관리 › 완제품에 올릴 줄 = LOT 번호가 있고 아직 재고인 줄. 번호 없는 줄은 LOT 이 아니다.
+    2026-12-09 실사고: 시트 236행 I열(잔량)에 공백 한 칸이 들어가 API 가 234~236행 빈 줄을 같이 돌려줬다 →
+    빈 줄이 «살아 있는 FG002 LOT» 으로 세어져 lotId.replace 에서 멈추고 완제품 탭이 통째로 빈 화면이 됐다. */
+function fgInvLiveLots(fgLots) {
+  return (fgLots || []).filter(l => l && String(l[0] == null ? '' : l[0]).trim() && !FG_LOT_GONE.includes(l[9]));
+}
 function fgLotAnomalies(fgLots, wos, liveOnly) {
   const base = (fgLots || []).filter(l => l && l[0] && !['삭제', '채번예약'].includes(l[9]));
   const isLive = l => !FG_LOT_GONE.includes(l[9]);
@@ -3910,7 +3916,7 @@ async function renderInventoryContent(activeTab) {
     const fgPlanByCode = new Map();
     try { (await loadFgPlanCards()).forEach(c => fgPlanByCode.set(c.code, c)); } catch (e) { console.warn('[재고] 안전재고 대비 계산 실패:', e); }
 
-    const fgLots = (State.finishedGoodsLots || []).filter(l => !['폐기','소진','출하완료','삭제','채번예약'].includes(l[9]));
+    const fgLots = fgInvLiveLots(State.finishedGoodsLots);   // 번호 없는 빈 줄(시트 끝 공백 칸)은 빼야 탭이 안 멈춘다(<fg-lot-anomaly>)
     const fgLotAdj = ErpAdj.lotMap(State.erpAdj);   // ERP 에서 고친 LOT 잔량(<erp-adj>) — 표시만 바꾼다(출하 대상·개별 상태는 그대로)
     // Group by itemCode
     const grouped = {};
@@ -18729,7 +18735,7 @@ async function printFGLabels(itemCode, itemName) {
   // printLotLabels와 동일한 방식 — 개별 레코드 조회 후 preLabels 전달
   try {
     showLoading();
-    const lots = (State.finishedGoodsLots || []).filter(l => l[1] === itemCode);
+    const lots = (State.finishedGoodsLots || []).filter(l => l && l[0] && l[1] === itemCode);
     if (lots.length === 0) { toast('해당 완제품 LOT가 없습니다', 'err'); hideLoading(); return; }
     const lot = lots[lots.length - 1];
     const lotId = lot[0];
