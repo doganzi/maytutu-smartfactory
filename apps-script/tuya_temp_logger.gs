@@ -142,7 +142,6 @@ function logTemperatures() {
   if (!ids.length) return;
   var code = TUYA.prop('TEMP_CODE', 'temp_current');
   var scale = Number(TUYA.prop('TEMP_SCALE', '10')) || 1;
-  var sh = getLogSheet_();
   var now = Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd HH:mm:ss');
   var rows = [];
 
@@ -166,7 +165,46 @@ function logTemperatures() {
     rows.push([now, id, TUYA.nameOf(id), temp, state, raw]);
   });
 
-  if (rows.length) sh.getRange(sh.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
+  appendTuyaTemperatures_(rows);
+}
+
+function tuyaTempLogKey_(stamp, id) {
+  var time = stamp && typeof stamp.getTime === 'function'
+    ? stamp.getTime()
+    : Date.parse(String(stamp).replace(/ (\d):/, ' 0$1:').replace(' ', 'T') + '+09:00');
+  return isFinite(time) ? Math.floor(time / 1000) + '|' + id : '';
+}
+
+/** 같은 Tuya 프로젝트의 중복 확인·추가를 직렬화한다. 외부 Zigbee 프로젝트와는 appendRow로 행 번호 충돌을 피한다. */
+function appendTuyaTemperatures_(rows) {
+  if (!rows.length) return 0;
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) throw new Error('온도 기록 잠금 시간 초과');
+  try {
+    var sh = getLogSheet_();
+    var keys = new Set(rows.map(function (r) { return tuyaTempLogKey_(r[0], r[1]); }));
+    var devices = new Set(rows.map(function (r) { return String(r[1]); }));
+    var last = sh.getLastRow();
+    if (last >= 2) {
+      sh.getRange(2, 1, last - 1, 2).getValues().forEach(function (r) {
+        if (devices.has(String(r[1]))) keys.delete(tuyaTempLogKey_(r[0], r[1]));
+      });
+    }
+    var appended = 0;
+    rows.forEach(function (r) {
+      var key = tuyaTempLogKey_(r[0], r[1]);
+      if (!key || !keys.delete(key)) return;
+      sh.appendRow(r);
+      appended++;
+    });
+    return appended;
+  } finally {
+    try {
+      SpreadsheetApp.flush(); // 부분 성공도 잠금을 놓기 전에 반영한다.
+    } finally {
+      lock.releaseLock();
+    }
+  }
 }
 
 
