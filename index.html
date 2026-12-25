@@ -11948,6 +11948,19 @@ function tempMissingStreak(rows, name) {
   for (const r of list) { if (isNaN(tempNum(r[3]))) n++; else break; }
   return n;
 }
+/* 배너에 올릴 연속 결측 수(울릴 때가 아니면 0). 수집기 새 판의 NO_SAMPLE 은 «센서 보고 간격 안 빈칸» 이라
+   마지막 실제 수신부터 60분을 «넘기 전» 에는 세지 않는다. OFFLINE·STALE·옛 판 빈 줄은 종전 그대로 3회.
+   같은 규칙 = maytutu-erp scripts/temp_stall_alert.gs tsaStalled_ (한쪽만 바꾸지 말 것) */
+const TEMP_GAP_MS = 60 * 60000;
+function tempStallCount(rows, name, nowMs) {
+  const k = tempMissingStreak(rows, name);
+  if (k < 3) return 0;
+  const list = rows.filter(r => tempLogName(r) === name).sort((a, b) => parseLogTs(b[0]) - parseLogTs(a[0])).slice(0, k + 1);
+  if (list.slice(0, k).filter(r => r[4] !== 'NO_SAMPLE').length >= 3) return k;
+  const told = list.map(r => /(?:마지막 보고|수신) (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/.exec(String(r[5] || ''))).find(Boolean);
+  const seen = told ? parseLogTs(told[1]) : list[k] ? parseLogTs(list[k][0]) : 0;   // 수신 시각 기록이 없으면 마지막 값 줄의 기록 시각
+  return nowMs - seen > TEMP_GAP_MS ? k : 0;
+}
 function tempPeriodStart(days) {   // 기간(일)→시작 epoch(ms). 0=전체
   if (!days) return 0;
   const d = new Date(); d.setHours(0,0,0,0); d.setDate(d.getDate() - (days - 1));
@@ -12174,8 +12187,8 @@ Screens['temp-log'] = async () => {
       <td style="padding:6px 8px;text-align:right;font-weight:600;color:${mc?'var(--warn,#e65100)':'inherit'}">${mc}</td></tr>`;
   }).join('');
 
-  // 연동 중단 경보 — 최근 연속 결측이 3회(30분) 이상이면 상단에 크게 알린다
-  const stalled = Object.keys(latest).map(n => ({ n, k: tempMissingStreak(rows, n) })).filter(x => x.k >= 3);
+  // 연동 중단 경보 — 최근 연속 결측이 3회(30분) 이상이면 상단에 크게 알린다(보고 간격 안 NO_SAMPLE 은 실제 수신 60분 초과부터)
+  const stalled = Object.keys(latest).map(n => ({ n, k: tempStallCount(rows, n, Date.now()) })).filter(x => x.k);
   const stallBanner = stalled.length ? `<div class="card" style="border-left:4px solid var(--err);background:#fdecec;padding:12px 14px;margin-bottom:10px">
       <div class="fs-13 fw-8 c-err">⚠ 온도 자동수집 중단 의심</div>
       <div class="fs-12 c-txt-l mt-4">${stalled.map(x => `${x.n}: 최근 <b>${x.k}회 연속 결측</b>(약 ${x.k >= 6 ? Math.round(x.k/6) + '시간' : x.k*10 + '분'})`).join(' · ')}</div>
