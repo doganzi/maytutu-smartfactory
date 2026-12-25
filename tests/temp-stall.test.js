@@ -13,12 +13,12 @@ function slice(a, b) {
 }
 global.Screens = {}; global.State = {}; global.window = global;
 const M = vm.runInThisContext(slice('const TEMP_LIMITS', '/* ── CCP 일지용 냉동창고 온도 선정') + slice('async function generateTempLogPdf', '// ─── EQUIPMENT ───') + slice("Screens['temp-log'] = async", '/* ── 금속검출 실시간현황') +
-  '\n;({ tempStallCount, tempMissingStreak, parseLogTs, tempWaits, tempStateOf, tempRowState, tempLimitFor, tempLogName, tempNeedsReason, tempHms, generateTempLogPdf })');
+  '\n;({ tempStall, tempMissingStreak, parseLogTs, tempWaits, tempStateOf, tempRowState, tempLimitFor, tempLogName, tempNeedsReason, tempHms, generateTempLogPdf })');
 let pass = 0;
 const ok = (name, fn) => { fn(); pass++; console.log('  ✓ ' + name); };
 const DAY = '2026-12-26 ', T = s => M.parseLogTs(DAY + s);
 const row = (t, v, st, raw) => [DAY + t, 'z2m-fridge1', '냉장고1', v, st, raw || ''];
-const count = (rows, now) => M.tempStallCount(rows, '냉장고1', T(now));
+const count = (rows, now) => (M.tempStall(rows, '냉장고1', T(now)) || { k: 0 }).k;
 const SEEN = '2026-12-26 10:00:00', wait = n => Array.from({ length: n }, (_, i) => row(`${10 + Math.floor((i + 1) / 6)}:${(i + 1) % 6}0:47`, '', 'NO_SAMPLE', `마지막 보고 ${SEEN} · 실측 0회`));
 const OK = row('10:00:47', '3.4', 'OK', `수신 ${SEEN} · 실측 1회 · 최저 3.4 · 최고 3.4`);
 
@@ -26,10 +26,13 @@ ok('빈틈 40분(NO_SAMPLE 3줄) → 울리지 않음', () => assert.strictEqual
 ok('60분 정각 → 울리지 않음 · 60분 1초 → 울림', () => { assert.strictEqual(count([OK, ...wait(5)], '11:00:00'), 0); assert.strictEqual(count([OK, ...wait(5)], '11:00:01'), 5); });
 ok('수신 시각은 기록 시각이 아니라 원시값의 «마지막 보고»', () => assert.strictEqual(count([OK, ...wait(5)], '11:00:30'), 5));
 ok('원시값이 없으면 마지막 값 줄의 기록 시각으로', () => { const r = [row('10:00:47', '3.4', 'OK', '34'), ...wait(5).map(x => [...x.slice(0, 5), ''])]; assert.strictEqual(count(r, '11:00:47'), 0); assert.strictEqual(count(r, '11:00:48'), 5); });
-ok('값이 한 번도 없던 NO_SAMPLE → 울림(모르면 울리는 쪽)', () => assert.strictEqual(count(wait(3).map(x => [...x.slice(0, 5), '']), '10:40:00'), 3));
-ok('OFFLINE·STALE 3회 → 60분 안이어도 종전처럼 울림 · NO_SAMPLE 은 그 셈에 넣지 않음', () => {
+ok('받은 기록이 없는 새 기기 → 기록이 시작된 뒤 60분 초과부터(첫 줄 10:10:47)', () => { const r = wait(7).map(x => [...x.slice(0, 5), '']); assert.strictEqual(count(r.slice(0, 3), '10:40:00'), 0); assert.strictEqual(count(r, '11:10:47'), 0); assert.strictEqual(count(r, '11:10:48'), 7); });
+ok('60분을 넘으면 빈 줄이 1개여도 울림 · 줄이 끊긴 지 오래면(떼어 낸 기기) 남지 않음', () => { const r = [OK, wait(5)[4]]; assert.strictEqual(count(r, '11:00:00'), 0); assert.strictEqual(count(r, '11:00:01'), 1); assert.strictEqual(count(r, '13:00:00'), 0); });
+ok('수신 시각이 깨졌거나 미래면 «방금 받음» 으로 치지 않는다', () => { for (const raw of ['마지막 보고 ?', `마지막 보고 ${DAY}23:00:00`]) { const r = [[...OK.slice(0, 5), '수신 ? · 실측 1회'], ...wait(5).map(x => [...x.slice(0, 5), raw])]; assert.strictEqual(count(r, '10:50:47'), 0); assert.strictEqual(count(r, '10:50:48'), 5); } });
+ok('OFFLINE·STALE 3회 → 60분 안이어도 종전처럼 울림 · 이어지지 않으면 60분까지 기다림', () => {
   for (const st of ['OFFLINE', 'STALE']) assert.strictEqual(count([OK, ...wait(3).map(x => [...x.slice(0, 4), st, x[5]])], '10:31:00'), 3);
   const mixed = wait(4); mixed[1][4] = mixed[2][4] = 'OFFLINE'; assert.strictEqual(count([OK, ...mixed], '10:41:00'), 0); mixed[3][4] = 'OFFLINE'; assert.strictEqual(count([OK, ...mixed], '10:41:00'), 4);
+  const apart = wait(5); [0, 2, 4].forEach(i => { apart[i][4] = 'OFFLINE'; }); assert.strictEqual(count([OK, ...apart], '10:51:00'), 0); assert.strictEqual(count([OK, ...apart], '11:00:01'), 5);
 });
 ok('옛 판 기록(NO_SAMPLE 없음)은 전과 똑같다 — 모든 길이·상태', () => {
   for (const st of ['', 'OFFLINE', 'ERROR', undefined]) for (let n = 0; n <= 12; n++) {
@@ -53,9 +56,9 @@ const replay = () => { const t0 = M.parseLogTs('2026-12-25 00:00:47'), p = n => 
     return { t, r: [f(t), 'z2m-fridge1', '냉장고1', s === 'OK' ? '3.4' : '', s, s === 'OK' ? `수신 ${f(seen)} · 실측 1회` : s === 'OFFLINE' ? '실측 0회' : `마지막 보고 ${f(seen)} · 실측 0회`] }; }); };
 ok('재생한 하루(값 66 · NO_SAMPLE 76 · OFFLINE 2)를 10분마다 봐도 배너 0번 — 옛 판정은 3번', () => {
   const day = replay(), hit = fn => day.filter((x, i) => fn(day.slice(0, i + 1).map(y => y.r), x.t + 1000)).length;
-  assert.deepStrictEqual([day.length - 1, hit((r, now) => M.tempStallCount(r, '냉장고1', now)), hit(r => M.tempMissingStreak(r, '냉장고1') >= 3)], [144, 0, 3]);
+  assert.deepStrictEqual([day.length - 1, hit((r, now) => !!M.tempStall(r, '냉장고1', now)), hit(r => M.tempMissingStreak(r, '냉장고1') >= 3)], [144, 0, 3]);
 });
-ok('화면 배너가 이 판정을 쓴다', () => assert.ok(/stalled = Object\.keys\(latest\)\.map\(n => \(\{ n, k: tempStallCount\(rows, n, Date\.now\(\)\) \}\)\)/.test(SRC)));
+ok('화면 배너가 이 판정을 쓴다', () => assert.ok(/stalled = Object\.keys\(latest\)\.map\(n => \(\{ n, \.\.\.tempStall\(rows, n, Date\.now\(\)\) \}\)\)/.test(SRC)));
 
 const states = (rows, now) => { const w = M.tempWaits(rows, T(now)); return rows.map(r => M.tempStateOf(r, w)); };
 const W = '보고 간격 안', next = t => row(t, '3.5', 'OK', `수신 ${DAY}${t} · 실측 1회`);

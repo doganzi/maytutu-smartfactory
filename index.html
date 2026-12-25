@@ -11948,19 +11948,27 @@ function tempMissingStreak(rows, name) {
   for (const r of list) { if (isNaN(tempNum(r[3]))) n++; else break; }
   return n;
 }
-/* 배너에 올릴 연속 결측 수(울릴 때가 아니면 0). 수집기 새 판의 NO_SAMPLE 은 «센서 보고 간격 안 빈칸» 이라
-   마지막 실제 수신부터 60분을 «넘기 전» 에는 세지 않는다. OFFLINE·STALE·옛 판 빈 줄은 종전 그대로 3회.
-   같은 규칙 = maytutu-erp scripts/temp_stall_alert.gs tsaStalled_ (한쪽만 바꾸지 말 것) */
 const TEMP_GAP_MS = 60 * 60000;
-function tempStallCount(rows, name, nowMs) {
+const tempTold = r => {   // 원시값에 적힌 실제 수신 시각(ms) — 없거나 그 줄보다 미래면 0
+  const m = /(?:마지막 보고|수신) (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/.exec(String(r[5] || '')), t = m ? parseLogTs(m[1]) : 0;
+  return t <= parseLogTs(r[0]) ? t : 0;
+};
+/* 값 줄의 수신 시각 — 새 판(«실측 N회»)인데 못 읽으면 그 10분 칸의 시작으로(모르는 것을 «방금 받음» 으로 치지 않는다) · 옛 판은 기록 시각 */
+const tempSeen = r => tempTold(r) || parseLogTs(r[0]) - (/실측 \d+회/.test(String(r[5] || '')) ? 600000 : 0);
+/* 수집 중단 배너 — 울릴 때 { k: 연속 결측 수, seen: 마지막 실제 수신(없으면 0) }, 아니면 null.
+   ① 가장 최근부터 이어진 끊김 줄(OFFLINE·STALE·옛 판 빈 줄) 3회(종전 그대로) ② 마지막 실제 수신부터 60분 초과 — 줄 수와 관계없이.
+   NO_SAMPLE 은 «센서 보고 간격 안 빈칸» 이라 ①에 넣지 않는다. 받은 적이 없는 기기는 기록이 시작된 때부터 60분.
+   같은 규칙 = maytutu-erp scripts/temp_stall_alert.gs tsaStalled_ (한쪽만 바꾸지 말 것) */
+function tempStall(rows, name, nowMs) {
   const k = tempMissingStreak(rows, name);
-  if (k < 3) return 0;
-  const list = rows.filter(r => tempLogName(r) === name).sort((a, b) => parseLogTs(b[0]) - parseLogTs(a[0])).slice(0, k + 1);
-  if (list.slice(0, k).filter(r => r[4] !== 'NO_SAMPLE').length >= 3) return k;
-  const seen = list.map(tempTold).find(Boolean) || (list[k] ? parseLogTs(list[k][0]) : 0);   // 수신 시각 기록이 없으면 마지막 값 줄의 기록 시각
-  return nowMs - seen > TEMP_GAP_MS ? k : 0;
+  if (!k) return null;
+  const list = rows.filter(r => tempLogName(r) === name).sort((a, b) => parseLogTs(b[0]) - parseLogTs(a[0]));
+  const wait = list.findIndex(r => r[4] === 'NO_SAMPLE'), down = wait < 0 ? k : Math.min(k, wait);
+  const seen = list.slice(0, k).map(tempTold).find(Boolean) || (list[k] ? tempSeen(list[k]) : 0);
+  const over = nowMs - (seen || parseLogTs(list[list.length - 1][0])) > TEMP_GAP_MS;
+  // 빈 줄 1~2개로 끝난 뒤 떼어 낸 기기가 배너에 영영 남지 않게, 3줄 미만은 줄이 지금도 들어올 때만
+  return down >= 3 || (over && (k >= 3 || nowMs - parseLogTs(list[0][0]) <= TEMP_GAP_MS)) ? { k, seen } : null;
 }
-const tempTold = r => { const m = /(?:마지막 보고|수신) (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/.exec(String(r[5] || '')); return m ? parseLogTs(m[1]) : 0; };   // 원시값에 적힌 실제 수신 시각(없으면 0)
 /* «보고 간격 안» 줄 → 마지막 실제 수신(ms). 실제 수신 사이(또는 마지막 수신~지금)가 60분 이내인 NO_SAMPLE 만 —
    60분을 넘으면 그 구간의 NO_SAMPLE 도 모두 결측이고, OFFLINE·STALE 등이 온 뒤로는 새 값이 올 때까지 결측이다.
    옛 판 기록에는 NO_SAMPLE 이 없어 아무 줄도 들지 않는다(판정 그대로). Smart HACCP temp-logbook analyze 와 같은 기준 */
@@ -11973,7 +11981,7 @@ function tempWaits(rows, nowMs) {
     const close = next => { if (next - seen <= TEMP_GAP_MS) run.forEach(r => out.set(r, tempTold(r) || seen)); run = []; };
     list.slice().sort((a, b) => parseLogTs(a[0]) - parseLogTs(b[0])).forEach(r => {
       const told = tempTold(r);
-      if (!isNaN(tempNum(r[3]))) { const at = told || parseLogTs(r[0]); close(at); seen = at; down = false; }
+      if (!isNaN(tempNum(r[3]))) { const at = tempSeen(r); close(at); seen = at; down = false; }
       else if (r[4] !== 'NO_SAMPLE') down = true;
       else if (!down) { seen = Math.max(seen, told); run.push(r); }
     });
@@ -11984,6 +11992,7 @@ function tempWaits(rows, nowMs) {
 const tempStateOf = (r, waits) => waits.has(r) ? TEMP_WAIT : tempRowState(r[3], tempLimitFor(tempLogName(r)));
 const tempNeedsReason = st => st !== '적합' && st !== TEMP_WAIT;
 const tempHms = ms => { const d = new Date(ms), p = n => String(n).padStart(2, '0'); return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; };
+const tempStamp = ms => { const d = new Date(ms), p = n => String(n).padStart(2, '0'); return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${tempHms(ms)}`; };
 function tempPeriodStart(days) {   // 기간(일)→시작 epoch(ms). 0=전체
   if (!days) return 0;
   const d = new Date(); d.setHours(0,0,0,0); d.setDate(d.getDate() - (days - 1));
@@ -12212,10 +12221,10 @@ Screens['temp-log'] = async () => {
   }).join('');
 
   // 연동 중단 경보 — 최근 연속 결측이 3회(30분) 이상이면 상단에 크게 알린다(보고 간격 안 NO_SAMPLE 은 실제 수신 60분 초과부터)
-  const stalled = Object.keys(latest).map(n => ({ n, k: tempStallCount(rows, n, Date.now()) })).filter(x => x.k);
+  const stalled = Object.keys(latest).map(n => ({ n, ...tempStall(rows, n, Date.now()) })).filter(x => x.k);
   const stallBanner = stalled.length ? `<div class="card" style="border-left:4px solid var(--err);background:#fdecec;padding:12px 14px;margin-bottom:10px">
       <div class="fs-13 fw-8 c-err">⚠ 온도 자동수집 중단 의심</div>
-      <div class="fs-12 c-txt-l mt-4">${stalled.map(x => `${x.n}: 최근 <b>${x.k}회 연속 결측</b>(약 ${x.k >= 6 ? Math.round(x.k/6) + '시간' : x.k*10 + '분'})`).join(' · ')}</div>
+      <div class="fs-12 c-txt-l mt-4">${stalled.map(x => `${x.n}: 최근 <b>${x.k}회 연속 결측</b>(약 ${x.k >= 6 ? Math.round(x.k/6) + '시간' : x.k*10 + '분'})${x.seen ? ` · 마지막 수신 ${tempStamp(x.seen)}` : ''}`).join(' · ')}</div>
       <div class="fs-11 c-txt-l mt-4">센서·게이트웨이 또는 <b>Tuya 구독 만료</b>를 확인하세요. 확인 전까지 CCP 온도 근거가 없습니다.</div>
     </div>` : '';
 
