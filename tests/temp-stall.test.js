@@ -79,7 +79,7 @@ ok('옛 기록·이탈 판정은 전과 같다 — 값·상태를 섞은 2,000�
   let s = 5; const rnd = n => (s = s * 48271 % 2147483647) % n, rows = [];
   for (let i = 0; i < 2000; i++) { const t = new Date(M.parseLogTs(DAY + '00:00:47') + i * 600000), p = n => String(n).padStart(2, '0');
     const v = [String(rnd(12) - 2), '', '-19', '0'][rnd(4)]; rows.push([`${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())} ${p(t.getHours())}:${p(t.getMinutes())}:47`, 'x', ['냉장고1', '냉동창고', '기타'][rnd(3)], v, v ? 'OK' : ['OFFLINE', '', 'ERROR', 'STALE'][rnd(4)], '']); }
-  const old = r => M.tempRowState(r[3], M.tempLimitFor(M.tempLogName(r))), end = M.parseLogTs(rows[1999][0]) + 1000;
+  const old = r => M.tempRowState(r[3], M.tempLimitFor(M.tempLogName(r), r[0])), end = M.parseLogTs(rows[1999][0]) + 1000;
   assert.strictEqual(M.tempWaits(rows, end).size, 0);
   const mixed = rows.map(r => r[3] === '' && rnd(2) ? [...r.slice(0, 4), 'NO_SAMPLE', ''] : r), w = M.tempWaits(mixed, end);
   assert.ok(w.size > 50); mixed.forEach(r => { if (old(r) !== '결측') assert.strictEqual(M.tempStateOf(r, w), old(r)); });
