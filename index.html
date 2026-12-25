@@ -11926,7 +11926,7 @@ async function hsVoidCert(certId) {
 // 냉장고1 은 관리기준서대로 0~10℃(노민영 이사 결정 2026-12-25). 적용일(from · 한국 시각 0시) 전 기록은 그때 기준(old)으로 판정해 옛 일지가 바뀌지 않는다.
 const TEMP_LIMITS = {
   '냉동창고': { min: null, max: -18, label: '≤ −18℃' },
-  '냉장고1':  { min: 0,    max: 10,  label: '0~10℃', from: '2026-12-26', old: { min: 0, max: 5, label: '0~5℃' } },
+  '냉장고1':  { min: 0,    max: 10,  label: '0~10℃', from: '2026-12-27', old: { min: 0, max: 5, label: '0~5℃' } },
   _default:   { min: null, max: null, label: '기준 미설정' },
 };
 function tempLimitFor(name, at) {   // at = 그 줄의 기록시각(안 주면 지금 기준)
@@ -11946,7 +11946,7 @@ function tempRowState(temp, lim) {
   if (isNaN(tempNum(temp))) return '결측';
   return isTempDeviation(temp, lim) ? '이탈' : '적합';
 }
-const TEMP_STATE_UI = { '적합': { b: 'suc', c: 'var(--suc)' }, '이탈': { b: 'err', c: 'var(--err)' }, '결측': { b: 'warn', c: 'var(--warn,#e65100)' } };
+const TEMP_STATE_UI = { '적합': { b: 'suc', c: 'var(--suc)' }, '이탈': { b: 'err', c: 'var(--err)' }, '결측': { b: 'warn', c: 'var(--warn,#e65100)' }, '보고 간격 안': { b: 'gray', c: 'var(--txt-l,#777)' } };
 /* 기기별 '최근 연속 결측' 개수 — 연동 중단 조기 감지용 */
 function tempMissingStreak(rows, name) {
   const list = rows.filter(r => tempLogName(r) === name).sort((a, b) => parseLogTs(b[0]) - parseLogTs(a[0]));
@@ -11954,6 +11954,51 @@ function tempMissingStreak(rows, name) {
   for (const r of list) { if (isNaN(tempNum(r[3]))) n++; else break; }
   return n;
 }
+const TEMP_GAP_MS = 60 * 60000;
+const tempTold = r => {   // 원시값에 적힌 실제 수신 시각(ms) — 없거나 그 줄보다 미래면 0
+  const m = /(?:마지막 보고|수신) (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/.exec(String(r[5] || '')), t = m ? parseLogTs(m[1]) : 0;
+  return t <= parseLogTs(r[0]) ? t : 0;
+};
+/* 값 줄의 수신 시각 — 새 판(«실측 N회»)인데 못 읽으면 그 10분 칸의 시작으로(모르는 것을 «방금 받음» 으로 치지 않는다) · 옛 판은 기록 시각 */
+const tempSeen = r => tempTold(r) || parseLogTs(r[0]) - (/실측 \d+회/.test(String(r[5] || '')) ? 600000 : 0);
+/* 수집 중단 배너 — 울릴 때 { k: 연속 결측 수, seen: 마지막 실제 수신(없으면 0) }, 아니면 null.
+   ① 가장 최근부터 이어진 끊김 줄(OFFLINE·STALE·옛 판 빈 줄) 3회(종전 그대로) ② 마지막 실제 수신부터 60분 초과 — 줄 수와 관계없이.
+   NO_SAMPLE 은 «센서 보고 간격 안 빈칸» 이라 ①에 넣지 않는다. 받은 적이 없는 기기는 기록이 시작된 때부터 60분.
+   같은 규칙 = maytutu-erp scripts/temp_stall_alert.gs tsaStalled_ (한쪽만 바꾸지 말 것) */
+function tempStall(rows, name, nowMs) {
+  const k = tempMissingStreak(rows, name);
+  if (!k) return null;
+  const list = rows.filter(r => tempLogName(r) === name).sort((a, b) => parseLogTs(b[0]) - parseLogTs(a[0]));
+  const wait = list.findIndex(r => r[4] === 'NO_SAMPLE'), down = wait < 0 ? k : Math.min(k, wait);
+  const seen = list.slice(0, k).map(tempTold).find(Boolean) || (list[k] ? tempSeen(list[k]) : 0);
+  const over = nowMs - (seen || parseLogTs(list[list.length - 1][0])) > TEMP_GAP_MS;
+  // 빈 줄 1~2개로 끝난 뒤 떼어 낸 기기가 배너에 영영 남지 않게, 3줄 미만은 줄이 지금도 들어올 때만
+  return down >= 3 || (over && (k >= 3 || nowMs - parseLogTs(list[0][0]) <= TEMP_GAP_MS)) ? { k, seen } : null;
+}
+/* «보고 간격 안» 줄 → 마지막 실제 수신(ms). 실제 수신 사이(또는 마지막 수신~지금)가 60분 이내인 NO_SAMPLE 만 —
+   60분을 넘으면 그 구간의 NO_SAMPLE 도 모두 결측이고, OFFLINE·STALE 등이 온 뒤로는 새 값이 올 때까지 결측이다.
+   옛 판 기록에는 NO_SAMPLE 이 없어 아무 줄도 들지 않는다(판정 그대로). Smart HACCP temp-logbook analyze 와 같은 기준 */
+const TEMP_WAIT = '보고 간격 안';
+function tempWaits(rows, nowMs) {
+  const byDev = {}, out = new Map();
+  rows.forEach(r => { const n = tempLogName(r); (byDev[n] = byDev[n] || []).push(r); });
+  Object.values(byDev).forEach(list => {
+    let seen = 0, run = [], down = false;
+    const close = next => { if (next - seen <= TEMP_GAP_MS) run.forEach(r => out.set(r, tempTold(r) || seen)); run = []; };
+    list.slice().sort((a, b) => parseLogTs(a[0]) - parseLogTs(b[0])).forEach(r => {
+      const told = tempTold(r);
+      if (!isNaN(tempNum(r[3]))) { const at = tempSeen(r); close(at); seen = at; down = false; }
+      else if (r[4] !== 'NO_SAMPLE') down = true;
+      else if (!down) { seen = Math.max(seen, told); run.push(r); }
+    });
+    close(nowMs);
+  });
+  return out;
+}
+const tempStateOf = (r, waits) => waits.has(r) ? TEMP_WAIT : tempJudge(r);
+const tempNeedsReason = st => st !== '적합' && st !== TEMP_WAIT;
+const tempHms = ms => { const d = new Date(ms), p = n => String(n).padStart(2, '0'); return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; };
+const tempStamp = ms => { const d = new Date(ms), p = n => String(n).padStart(2, '0'); return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${tempHms(ms)}`; };
 function tempPeriodStart(days) {   // 기간(일)→시작 epoch(ms). 0=전체
   if (!days) return 0;
   const d = new Date(); d.setHours(0,0,0,0); d.setDate(d.getDate() - (days - 1));
@@ -12102,6 +12147,7 @@ Screens['temp-log'] = async () => {
   let rows = [];
   try { rows = (await SheetsAPI.getAll('동결온도로그', false).catch(() => [])) || []; } catch(e) {}
   hideLoading();
+  const waits = tempWaits(rows, Date.now());
   if (State.tempPeriod == null) State.tempPeriod = 1;
   if (State.tempFilter == null) State.tempFilter = 'all';   // all | dev(이탈·결측) | todo(사유 미기재)
   if (State.tempSort == null) State.tempSort = 'desc';      // desc 최신순 | asc 오래된순
@@ -12123,14 +12169,14 @@ Screens['temp-log'] = async () => {
     const byDev = {};
     rows.forEach((r, i) => {
       const n = tempLogName(r);
-      (byDev[n] = byDev[n] || []).push({ ts: parseLogTs(r[0]), row: i + 2, st: tempJudge(r) });
+      (byDev[n] = byDev[n] || []).push({ ts: parseLogTs(r[0]), row: i + 2, st: tempStateOf(r, waits) });
     });
     Object.keys(byDev).forEach(n => {
       const list = byDev[n].sort((a, b) => a.ts - b.ts);
       let run = [];
       const flush = () => { if (run.length) { const ids = run.map(x => x.row); ids.forEach(id => { streakOf[id] = ids; }); } run = []; };
       list.forEach(x => {
-        if (x.st === '적합') { flush(); return; }
+        if (!tempNeedsReason(x.st)) { flush(); return; }
         if (run.length && run[run.length - 1].st !== x.st) flush();
         run.push(x);
       });
@@ -12153,7 +12199,7 @@ Screens['temp-log'] = async () => {
     return `<div class="card" style="padding:12px 14px;border-left:4px solid ${col}">
       <div class="row between">
         <div><div class="fs-13 fw-7">${n} <span class="fs-11 c-txt-l">(기준 ${lim.label})</span></div>
-          <div class="fs-11 c-txt-l">현재 ${tv}℃ · ${(r[0]||'').substring(5,16)}</div></div>
+          <div class="fs-11 c-txt-l">현재 ${waits.has(r) ? '—' : tv}℃ · ${(r[0]||'').substring(5,16)}${waits.has(r) ? ` · ${TEMP_WAIT}(마지막 수신 ${tempHms(waits.get(r))})` : ''}</div></div>
         <div style="text-align:right"><div class="fs-22 fw-8" style="color:${col}">${noData ? '-' : avg6.toFixed(1)}℃</div>
           <div class="fs-10 c-txt-l">최근 6시간 평균</div>
           <span class="badge badge-${noData ? 'warn' : dev ? 'err' : 'suc'}">${noData ? '데이터 없음' : dev ? '⚠ 알람 — 평균 이탈' : '적합'}</span></div>
@@ -12165,8 +12211,8 @@ Screens['temp-log'] = async () => {
   const statRows = devNames.map(n => {
     const all = inRange.filter(x => tempLogName(x.r) === n);           // 전량 결측이어도 행을 남긴다(중단 은폐 방지)
     const vals = all.map(x => tempNum(x.r[3])).filter(v => !isNaN(v));
-    const dc = all.filter(x => tempJudge(x.r) === '이탈').length;
-    const mc = all.filter(x => tempJudge(x.r) === '결측').length;
+    const dc = all.filter(x => tempStateOf(x.r, waits) === '이탈').length;
+    const mc = all.filter(x => tempStateOf(x.r, waits) === '결측').length;
     const has = vals.length > 0;
     const mn = has ? Math.min(...vals).toFixed(1) : '-';
     const mx = has ? Math.max(...vals).toFixed(1) : '-';
@@ -12179,19 +12225,19 @@ Screens['temp-log'] = async () => {
       <td style="padding:6px 8px;text-align:right;font-weight:600;color:${mc?'var(--warn,#e65100)':'inherit'}">${mc}</td></tr>`;
   }).join('');
 
-  // 연동 중단 경보 — 최근 연속 결측이 3회(30분) 이상이면 상단에 크게 알린다
-  const stalled = Object.keys(latest).map(n => ({ n, k: tempMissingStreak(rows, n) })).filter(x => x.k >= 3);
+  // 연동 중단 경보 — 최근 연속 결측이 3회(30분) 이상이면 상단에 크게 알린다(보고 간격 안 NO_SAMPLE 은 실제 수신 60분 초과부터)
+  const stalled = Object.keys(latest).map(n => ({ n, ...tempStall(rows, n, Date.now()) })).filter(x => x.k);
   const stallBanner = stalled.length ? `<div class="card" style="border-left:4px solid var(--err);background:#fdecec;padding:12px 14px;margin-bottom:10px">
       <div class="fs-13 fw-8 c-err">⚠ 온도 자동수집 중단 의심</div>
-      <div class="fs-12 c-txt-l mt-4">${stalled.map(x => `${x.n}: 최근 <b>${x.k}회 연속 결측</b>(약 ${x.k >= 6 ? Math.round(x.k/6) + '시간' : x.k*10 + '분'})`).join(' · ')}</div>
+      <div class="fs-12 c-txt-l mt-4">${stalled.map(x => `${x.n}: 최근 <b>${x.k}회 연속 결측</b>(약 ${x.k >= 6 ? Math.round(x.k/6) + '시간' : x.k*10 + '분'})${x.seen ? ` · 마지막 수신 ${tempStamp(x.seen)}` : ''}`).join(' · ')}</div>
       <div class="fs-11 c-txt-l mt-4">센서·게이트웨이 또는 <b>Tuya 구독 만료</b>를 확인하세요. 확인 전까지 CCP 온도 근거가 없습니다.</div>
     </div>` : '';
 
   // 사유 미기재 현황 — HACCP 은 이탈 1건마다 원인·조치 기록을 요구한다. 남은 건수를 눈에 보이게.
-  const needReason = inRange.filter(x => tempJudge(x.r) !== '적합');
+  const needReason = inRange.filter(x => tempNeedsReason(tempStateOf(x.r, waits)));
   const noReason = needReason.filter(x => !tempReasonOf(x.r));
   // 전 기간 미기재 — '오늘'만 보고 있어도 과거에 남은 미기재가 몇 건인지 알려준다(놓치면 영영 안 채워진다)
-  const allTodo = rows.filter(r => tempJudge(r) !== '적합' && !tempReasonOf(r)).length;
+  const allTodo = rows.filter(r => tempNeedsReason(tempStateOf(r, waits)) && !tempReasonOf(r)).length;
   const reasonBanner = (needReason.length || allTodo) ? `<div class="card" style="border-left:4px solid ${allTodo ? 'var(--warn,#e65100)' : 'var(--suc,#1e8e3e)'};background:${allTodo ? '#fff8e1' : '#f1f8f4'};padding:10px 14px;margin-bottom:10px">
       <div class="fs-12 fw-7">${allTodo ? `📝 사유 미기재 — 전 기간 ${allTodo}건${needReason.length ? ` (이 기간 ${noReason.length}건)` : ''}` : '✅ 이탈·결측 사유 전건 기재'}</div>
       <div class="fs-11 c-txt-l mt-4">${allTodo
@@ -12203,16 +12249,15 @@ Screens['temp-log'] = async () => {
   // 표시 대상 — 필터(전체/이탈·결측/미기재) 적용 후 '더 보기'로 늘려가며 과거까지 도달
   const viewAll = inRange.filter(x => {
     if (State.tempFilter === 'all') return true;
-    const st = tempJudge(x.r);
-    if (st === '적합') return false;
+    if (!tempNeedsReason(tempStateOf(x.r, waits))) return false;
     return State.tempFilter === 'dev' ? true : !tempReasonOf(x.r);
   });
   const shown = Math.min(State.tempLimit, viewAll.length);
 
   window.__tempReasonRows = {};
   const logHtml = viewAll.slice(0, shown).map(({r, row}) => {
-    const st = tempJudge(r), ui = TEMP_STATE_UI[st];
-    const tv = st === '결측' ? '-' : tempNum(r[3]).toFixed(1);
+    const st = tempStateOf(r, waits), ui = TEMP_STATE_UI[st];
+    const tv = st === TEMP_WAIT ? '—' : st === '결측' ? '-' : tempNum(r[3]).toFixed(1);
     const bg = st === '이탈' ? 'background:rgba(198,40,40,0.07)' : st === '결측' ? 'background:rgba(230,81,0,0.06)' : '';
     const reason = tempReasonOf(r);
     // 일괄 적용 상한 72건(=10분 간격 12시간) — 장기 결측 구간(수백 건)까지 한 번에 쓰면 API 호출이 폭증한다.
@@ -12222,6 +12267,8 @@ Screens['temp-log'] = async () => {
     window.__tempReasonRows[row] = { at: (r[0]||'').substring(0,16), name: tempLogName(r), temp: st === '결측' ? '기록 없음' : `${tv}℃`, state: st, reason, streak };
     const reasonCell = reason
       ? `<span onclick="openTempReasonDialog(${row})" title="${escReason(reason)}" style="cursor:pointer;color:var(--txt)">${escReason(reason.length > 14 ? reason.substring(0,14) + '…' : reason)} ✎</span>`
+      : st === TEMP_WAIT
+        ? `<span class="c-txt-l">마지막 수신 ${tempHms(waits.get(r))}</span>`
       : st === '적합'
         ? '<span class="c-txt-l">-</span>'
         : `<span onclick="openTempReasonDialog(${row})" style="cursor:pointer;color:var(--pri);font-weight:600">＋사유</span>`;
@@ -12259,7 +12306,7 @@ Screens['temp-log'] = async () => {
           <thead><tr style="background:var(--bg)"><th style="padding:6px 8px;text-align:left">시각</th><th style="padding:6px 8px;text-align:left">기기</th><th style="padding:6px 8px;text-align:right">온도℃</th><th style="padding:6px 8px;text-align:center">판정</th><th style="padding:6px 8px;text-align:left">사유</th></tr></thead>
           <tbody>${logHtml || `<tr><td colspan="5" style="padding:14px;text-align:center" class="c-txt-l fs-12">${State.tempFilter === 'todo' ? '이 기간에 사유 미기재 기록이 없습니다' : '해당 기간 기록 없음'}</td></tr>`}</tbody></table></div>
       ${shown < viewAll.length ? `<button class="btn btn-outline btn-pri btn-full" style="margin-top:8px" onclick="State.tempLimit=${State.tempLimit + 200};Router.go('temp-log')">더 보기 (남은 ${viewAll.length - shown}건)</button>` : ''}
-      <div class="fs-11 c-txt-l" style="text-align:center;padding:14px 0">HACCP 기준: 냉동창고 ≤ −18℃ · ${TEMP_FRIDGE_LABEL} · 10분마다 자동기록<br>알람은 <b>최근 6시간 평균</b> 기준 (개별 기록의 적합/이탈 판정은 그대로 보존)<br>이탈·결측 행의 <b>사유</b>는 성애 제거·문 열림 등 원인을 기록하는 칸입니다 (기록자·기록시각 자동 저장)</div>
+      <div class="fs-11 c-txt-l" style="text-align:center;padding:14px 0">HACCP 기준: 냉동창고 ≤ −18℃ · ${TEMP_FRIDGE_LABEL} · 10분마다 자동기록<br>알람은 <b>최근 6시간 평균</b> 기준 (개별 기록의 적합/이탈 판정은 그대로 보존)<br>이탈·결측 행의 <b>사유</b>는 성애 제거·문 열림 등 원인을 기록하는 칸입니다 (기록자·기록시각 자동 저장)<br><b>보고 간격 안</b> = 실제 수신 사이 60분 이내의 빈칸 — 결측이 아니며 사유를 적지 않습니다</div>
     </div>`;
 };
 
@@ -12589,7 +12636,7 @@ async function exportTempLogPdf(days) {
 async function generateTempLogPdf(days) {
   const { jsPDF } = window.jspdf;
   const rows = (await SheetsAPI.getAll('동결온도로그', false).catch(() => [])) || [];
-  const startMs = tempPeriodStart(days);
+  const startMs = tempPeriodStart(days), waits = tempWaits(rows, Date.now());
   const data = rows.map(r => ({ ts: parseLogTs(r[0]), r }))
     .filter(x => !startMs || x.ts >= startMs)
     .sort((a, b) => a.ts - b.ts).map(x => x.r);   // 기록부는 시간 오름차순
@@ -12651,8 +12698,8 @@ async function generateTempLogPdf(days) {
     if (y + 6 > PH - M) { doc.addPage(); y = M; }
     const vals = data.filter(r => tempLogName(r) === n).map(r => tempNum(r[3])).filter(v => !isNaN(v));
     const label = [...new Set(data.filter(r => tempLogName(r) === n).map(r => tempLimitFor(n, r[0]).label))].join(' → ');   // 적용일을 걸친 기간이면 둘 다
-    const dc = data.filter(r => tempLogName(r) === n && tempJudge(r) === '이탈').length;
-    const mc = data.filter(r => tempLogName(r) === n && tempJudge(r) === '결측').length;
+    const dc = data.filter(r => tempLogName(r) === n && tempStateOf(r, waits) === '이탈').length;
+    const mc = data.filter(r => tempLogName(r) === n && tempStateOf(r, waits) === '결측').length;
     T(n, SX.name, y, 8.5, 'normal', '#111');
     if (vals.length) {
       const mn = Math.min(...vals), mx = Math.max(...vals), av = vals.reduce((a,b)=>a+b,0)/vals.length;
@@ -12660,7 +12707,7 @@ async function generateTempLogPdf(days) {
       T(mx.toFixed(1), SX.mx, y, 8.5, 'normal', '#111', 26, 'right');
       T(av.toFixed(1), SX.av, y, 8.5, 'normal', '#111', 26, 'right');
       T(String(dc) + (mc ? '/' + mc : ''), SX.dev, y, 8.5, 'bold', dc ? '#c62828' : mc ? '#e65100' : '#111', 18, 'right');
-    } else { T(`전량 결측 ${mc}건 (온도 근거 없음)`, SX.mn, y, 8, 'bold', '#e65100'); }
+    } else { T(mc ? `전량 결측 ${mc}건 (온도 근거 없음)` : '새 온도값 없음 — 모두 보고 간격 안', SX.mn, y, 8, 'bold', '#e65100'); }
     T(label, SX.lim, y, 8, 'normal', '#555');
     y += 6;
   });
@@ -12681,27 +12728,29 @@ async function generateTempLogPdf(days) {
   if (!data.length) { T('해당 기간 기록 없음', M, y, 9, 'normal', '#999', CW, 'center'); y += 6; }
   data.forEach(r => {
     if (y + 6 > PH - M) { doc.addPage(); y = M; logHead(); }
-    const st = tempJudge(r);
+    const st = tempStateOf(r, waits), wait = st === TEMP_WAIT;
     const dev = st === '이탈', miss = st === '결측';
-    const tv = miss ? '-' : tempNum(r[3]).toFixed(1);
-    const col = dev ? '#c62828' : miss ? '#e65100' : '#222';
+    const tv = wait ? '—' : miss ? '-' : tempNum(r[3]).toFixed(1);
+    const col = dev ? '#c62828' : miss ? '#e65100' : wait ? '#777' : '#222';
     if (dev) { doc.setFillColor(252, 232, 232); doc.rect(M, y - 0.5, CW, 5.4, 'F'); }
     else if (miss) { doc.setFillColor(253, 240, 227); doc.rect(M, y - 0.5, CW, 5.4, 'F'); }
     T((r[0]||'').substring(0,19), LX.ts, y, 8, 'normal', '#222');
     T(tempLogName(r), LX.dev, y, 8, 'normal', '#222');
-    T(tv, LX.temp, y, 8, st === '적합' ? 'normal' : 'bold', col, 22, 'right');
-    T(st, LX.jud, y, 8, st === '적합' ? 'normal' : 'bold', st === '적합' ? '#1e8e3e' : col);
+    T(tv, LX.temp, y, 8, st === '적합' || wait ? 'normal' : 'bold', col, 22, 'right');
+    T(st, LX.jud, y, wait ? 7 : 8, st === '적합' || wait ? 'normal' : 'bold', st === '적합' ? '#1e8e3e' : col);
     // 사유 — 이탈·결측인데 미기재면 공란이 아니라 '미기재'로 드러낸다(빈칸은 기록 완료로 오독된다)
     const rsn = tempReasonOf(r);
     if (rsn) T(rsn.length > 34 ? rsn.substring(0, 33) + '…' : rsn, LX.rsn, y, 7.2, 'normal', '#222', PW - M - LX.rsn);
+    else if (wait) T(`마지막 수신 ${tempHms(waits.get(r))}`, LX.rsn, y, 7.2, 'normal', '#777', PW - M - LX.rsn);
     else if (st !== '적합') T('미기재', LX.rsn, y, 7.2, 'bold', '#e65100', PW - M - LX.rsn);
     y += 5.4;
   });
   y += 6;
   if (y + 28 > PH - M) { doc.addPage(); y = M; }
   hline(y); y += 6;
-  const noRsn = data.filter(r => tempJudge(r) !== '적합' && !tempReasonOf(r)).length;
+  const noRsn = data.filter(r => tempNeedsReason(tempStateOf(r, waits)) && !tempReasonOf(r)).length;
   T(`판정 기준: 냉동창고 ≤ −18℃, ${TEMP_FRIDGE_LABEL} (HACCP). 이탈 행은 음영 표시.`, M, y, 7.5, 'normal', '#777', CW); y += 4.5;
+  if (data.some(r => waits.has(r))) { T('보고 간격 안: 실제 수신 사이 60분 이내의 빈칸(결측 아님). 온도값은 채우지 않고 마지막 수신 시각을 적는다.', M, y, 7.5, 'normal', '#777', CW); y += 4.5; }
   T(`사유: 이탈·결측 기록의 원인(성애 제거·문 열림·설비 이상 등)을 모니터링 담당자가 기재한 내용.${noRsn ? `  ※ 미기재 ${noRsn}건 — 확인 후 보완 기재 필요.` : ''}`, M, y, 7.5, 'normal', noRsn ? '#c62828' : '#777', CW); y += 9;
   T('점검자: _______________ (서명)            확인자: _______________ (서명)', M, y, 9, 'normal', '#333', CW);
 
