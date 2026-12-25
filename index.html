@@ -11970,7 +11970,7 @@ function tempWaits(rows, nowMs) {
   rows.forEach(r => { const n = tempLogName(r); (byDev[n] = byDev[n] || []).push(r); });
   Object.values(byDev).forEach(list => {
     let seen = 0, run = [], down = false;
-    const close = next => { if (seen && next - seen <= TEMP_GAP_MS) run.forEach(r => out.set(r, tempTold(r) || seen)); run = []; };
+    const close = next => { if (next - seen <= TEMP_GAP_MS) run.forEach(r => out.set(r, tempTold(r) || seen)); run = []; };
     list.slice().sort((a, b) => parseLogTs(a[0]) - parseLogTs(b[0])).forEach(r => {
       const told = tempTold(r);
       if (!isNaN(tempNum(r[3]))) { const at = told || parseLogTs(r[0]); close(at); seen = at; down = false; }
