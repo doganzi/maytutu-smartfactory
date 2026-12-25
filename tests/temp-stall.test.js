@@ -1,4 +1,4 @@
-/* 온도 자동수집 중단 배너 판정 — index.html 에 실려 있는 코드를 그대로 떼어 돌린다.
+/* 온도 자동수집 중단 배너 · 줄 판정(보고 간격 안) · 사유 미기재 · PDF 기록부 — index.html 에 실려 있는 코드를 그대로 떼어 돌린다.
    실행:  node tests/temp-stall.test.js
    기준: 센서 보고 간격(NO_SAMPLE)은 마지막 실제 수신부터 60분을 넘어야 울림 · OFFLINE·STALE·옛 판 빈 줄은 종전 3회 */
 const assert = require('assert');
@@ -11,8 +11,9 @@ function slice(a, b) {
   assert.ok(i >= 0 && j > i, '마커 없음: ' + a);
   return SRC.slice(i, j);
 }
-const M = vm.runInThisContext(slice('function tempNum', 'function isTempDeviation') + slice('function tempMissingStreak', '/* ── 이탈·결측 사유') +
-  '\n;({ tempStallCount, tempMissingStreak, parseLogTs })');
+global.Screens = {}; global.State = {}; global.window = global;
+const M = vm.runInThisContext(slice('const TEMP_LIMITS', '/* ── CCP 일지용 냉동창고 온도 선정') + slice('async function generateTempLogPdf', '// ─── EQUIPMENT ───') + slice("Screens['temp-log'] = async", '/* ── 금속검출 실시간현황') +
+  '\n;({ tempStallCount, tempMissingStreak, parseLogTs, tempWaits, tempStateOf, tempRowState, tempLimitFor, tempLogName, tempNeedsReason, tempHms, generateTempLogPdf })');
 let pass = 0;
 const ok = (name, fn) => { fn(); pass++; console.log('  ✓ ' + name); };
 const DAY = '2026-12-26 ', T = s => M.parseLogTs(DAY + s);
@@ -55,4 +56,56 @@ ok('재생한 하루(값 66 · NO_SAMPLE 76 · OFFLINE 2)를 10분마다 봐도 
   assert.deepStrictEqual([day.length - 1, hit((r, now) => M.tempStallCount(r, '냉장고1', now)), hit(r => M.tempMissingStreak(r, '냉장고1') >= 3)], [144, 0, 3]);
 });
 ok('화면 배너가 이 판정을 쓴다', () => assert.ok(/stalled = Object\.keys\(latest\)\.map\(n => \(\{ n, k: tempStallCount\(rows, n, Date\.now\(\)\) \}\)\)/.test(SRC)));
-console.log(`\n${pass} 통과`);
+
+const states = (rows, now) => { const w = M.tempWaits(rows, T(now)); return rows.map(r => M.tempStateOf(r, w)); };
+const W = '보고 간격 안', next = t => row(t, '3.5', 'OK', `수신 ${DAY}${t} · 실측 1회`);
+ok('줄 판정: 빈틈 40분·60분 정각은 보고 간격 안 · 60분 1초면 그 구간 모두 결측', () => {
+  assert.deepStrictEqual(states([OK, ...wait(3), next('10:40:00')], '10:41:00'), ['적합', W, W, W, '적합']);
+  assert.deepStrictEqual(states([OK, ...wait(5), next('11:00:00')], '11:01:00').slice(1, 6), Array(5).fill(W));
+  assert.deepStrictEqual(states([OK, ...wait(5), next('11:00:01')], '11:01:00').slice(1, 6), Array(5).fill('결측'));
+  assert.deepStrictEqual([states([OK, ...wait(5)], '11:00:00')[5], states([OK, ...wait(5)], '11:00:01')[5]], [W, '결측']);
+});
+ok('OFFLINE·STALE 은 바로 결측 · 그 앞 칸은 보고 간격 안 · 그 뒤 칸은 새 값이 올 때까지 결측', () => {
+  for (const st of ['OFFLINE', 'STALE']) { const g = wait(3); g[1][4] = st; assert.deepStrictEqual(states([OK, ...g, next('10:40:00')], '10:41:00'), ['적합', W, '결측', '결측', '적합']); }
+});
+ok('마지막 수신 시각은 줄에 적힌 실제 수신 · 받은 적 없으면 결측', () => {
+  const rows = [OK, ...wait(1)]; assert.strictEqual(M.tempHms(M.tempWaits(rows, T('10:12:00')).get(rows[1])), '10:00:00');
+  assert.deepStrictEqual(states(wait(1).map(x => [...x.slice(0, 5), '']), '10:12:00'), ['결측']);
+});
+ok('옛 기록·이탈 판정은 전과 같다 — 값·상태를 섞은 2,000줄', () => {
+  let s = 5; const rnd = n => (s = s * 48271 % 2147483647) % n, rows = [];
+  for (let i = 0; i < 2000; i++) { const t = new Date(M.parseLogTs(DAY + '00:00:47') + i * 600000), p = n => String(n).padStart(2, '0');
+    const v = [String(rnd(12) - 2), '', '-19', '0'][rnd(4)]; rows.push([`${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())} ${p(t.getHours())}:${p(t.getMinutes())}:47`, 'x', ['냉장고1', '냉동창고', '기타'][rnd(3)], v, v ? 'OK' : ['OFFLINE', '', 'ERROR', 'STALE'][rnd(4)], '']); }
+  const old = r => M.tempRowState(r[3], M.tempLimitFor(M.tempLogName(r))), end = M.parseLogTs(rows[1999][0]) + 1000;
+  assert.strictEqual(M.tempWaits(rows, end).size, 0);
+  const mixed = rows.map(r => r[3] === '' && rnd(2) ? [...r.slice(0, 4), 'NO_SAMPLE', ''] : r), w = M.tempWaits(mixed, end);
+  assert.ok(w.size > 50); mixed.forEach(r => { if (old(r) !== '결측') assert.strictEqual(M.tempStateOf(r, w), old(r)); });
+});
+
+(async () => {
+  // 화면·PDF 를 실제 코드로 그린다 — 재생한 하루와 칸 수가 같은 하루 · 시계는 그날 끝에 맞춘다
+  const day = replay(), rows = day.map(x => x.r), RealDate = Date, NOW = day[144].t + 1000;
+  global.Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(NOW); } static now() { return NOW; } };
+  const el = { innerHTML: '' }, texts = [];
+  Object.assign(global, { renderHeader() {}, showLoading() {}, hideLoading() {}, $id: () => el, SheetsAPI: { getAll: async () => rows }, btoa: () => '',
+    fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(1) }),
+    jspdf: { jsPDF: function () { return new Proxy({}, { get: (_, k) => k === 'text' ? (t, x, y) => texts.push([t, x, y]) : k === 'output' ? () => 'pdf' : () => {} }); } } });
+  State.tempPeriod = 0; State.tempLimit = 500;
+  await Screens['temp-log']();
+  const html = el.innerHTML, n = re => (html.match(re) || []).length;
+  ok('화면: 사유 미기재는 OFFLINE 2건만(보고 간격 안 76줄은 사유 단추 없음) · 결측 2 · 배너 없음', () => {
+    assert.match(html, /사유 미기재 — 전 기간 2건/); assert.strictEqual(n(/＋사유<\/span>/g), 2);
+    assert.strictEqual(n(/>보고 간격 안<\/span>/g), 76); assert.strictEqual(n(/<span class="c-txt-l">마지막 수신 \d\d:\d\d:\d\d<\/span>/g), 76);
+    assert.ok(!/중단 의심/.test(html));
+  });
+  State.tempFilter = 'todo'; await Screens['temp-log']();
+  ok('«사유 미기재» 거르기에는 2줄만', () => assert.match(el.innerHTML, /\(2건\)/));
+  await M.generateTempLogPdf(0);
+  const T0 = texts.map(x => x[0]), c = s => T0.filter(x => x === s).length;
+  ok('PDF: 보고 간격 안 76줄은 «—»와 마지막 수신 시각 · 미기재 2 · 이탈/결측 0/2', () => {
+    assert.deepStrictEqual([c(W), c('—'), T0.filter(x => /^마지막 수신 \d\d:\d\d:\d\d$/.test(x)).length, c('미기재'), c('결측'), c('0/2')], [76, 76, 76, 2, 2, 1]);
+    assert.ok(T0.some(x => /미기재 2건/.test(x)) && T0.some(x => /^보고 간격 안: /.test(x)));
+  });
+  global.Date = RealDate;
+  console.log(`\n${pass} 통과`);
+})().catch(e => { console.error(e); process.exit(1); });
