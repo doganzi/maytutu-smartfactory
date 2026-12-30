@@ -5233,7 +5233,7 @@ async function executeSelectedShipment(lotId, indivIds, itemName, customerName, 
     const indivUpdates = [];
     for (const iv of targetIndivs) {
       const shipId = await generateSeqId('SHP', '출하기록');
-      shipRows.push([shipId, lotId, iv[0], customerName, '1', 'ea', shipTime, shipperEmail, tempStamp ? `${tempStamp.temp}°C` : '', tempStamp ? tempStamp.at : '', tempStamp ? `${tempStamp.productTemp}°C` : '', tempStamp ? tempStamp.method : '', '', '', to.to, ShipDest.cell(to.memo)]);
+      shipRows.push([shipId, lotId, iv[0], customerName, '1', 'ea', shipTime, shipperEmail, tempStamp ? `${tempStamp.temp}°C` : '기록 없음', tempStamp ? tempStamp.at : '', tempStamp ? `${tempStamp.productTemp}°C` : '기록 없음', tempStamp ? tempStamp.method : '', '', '', to.to, ShipDest.cell(to.memo)]);
       const idx = await SheetsAPI.findRowIndex('완제품개별', 0, iv[0]);
       if (idx > 0) {
         indivUpdates.push({ range: `완제품개별!D${idx}`, values: [['출하완료']] });
@@ -5751,7 +5751,7 @@ async function onQRScanSuccess(decodedText) {
           try {
             const ships = await SheetsAPI.getAll('출하기록');
             const ship = ships.filter(s => s[2] === id).sort((a, b) => String(b[6]).localeCompare(String(a[6])))[0];
-            if (ship) data.ship = { at: ship[6], customer: ship[3], temp: ship[8] || '', tempAt: ship[9] || '' };
+            if (ship) data.ship = { at: ship[6], customer: ship[3], temp: ship[8] === '기록 없음' ? '' : ship[8] || '', tempAt: ship[9] || '' };
           } catch (e) {}
         }
       }
@@ -15947,8 +15947,7 @@ Screens['approval-detail'] = async (params = {}) => {
     // 출하시점 냉동고 온도 — 센서 자동기록(동결온도로그) 최근값. 제품온도는 동일(12h+ 동결 평형). 수기 입력 대체.
     const shipStamp = await getShipFreezerStamp();
     const sensorEnd = shipStamp ? normFreezeTemp(shipStamp.temp) : null;
-    const ccpEndTemp = sensorEnd != null ? sensorEnd : normFreezeTemp(freezeSd.종료온도);
-    const ccpJudge = ccpEndTemp != null ? ccpFreezeJudge(ccpEndTemp, freezeHours) : (freezeSd.판정 || '');
+    const ccpJudge = sensorEnd != null ? ccpFreezeJudge(sensorEnd, freezeHours) : '온도미확인';
 
     $id('content').innerHTML = `
       <div style="padding:16px">
@@ -15989,11 +15988,12 @@ Screens['approval-detail'] = async (params = {}) => {
           </div>
           <div class="fs-13 fw-7">판정: <span class="fw-8" style="color:${ccpJudge==='부적합'?'var(--err)':ccpJudge==='적합'?'var(--suc)':'var(--txt-l)'}">${ccpJudge || '-'}</span> <span class="fs-11 c-txt-l fw-4">— 12시간 경과 + 센서 온도 자동 판정</span></div>
           ${ccpJudge === '부적합' ? `
-          <div class="card bl-err" style="background:#fdecea;padding:9px;margin-top:8px"><div class="fs-11 c-err">⚠ 냉동고 온도가 한계기준(−18℃)을 초과했습니다. 냉동 상태 점검 후 재시도하세요 — 출하할 수 없습니다.</div></div>
-          <div class="input-group mt-8"><label>이탈내용</label><input type="text" id="freeze-dev" value="${freezeSd.이탈내용||''}" placeholder="부적합 내용 기록"></div>
-          <div class="input-group"><label>개선조치 및 결과</label><input type="text" id="freeze-action" value="${freezeSd.개선조치||''}" placeholder="정상 냉동고 이동·제품온도 재측정·선별/폐기 등"></div>` : ''}` : `
-          <div class="card bl-info" style="background:#eef5ff;padding:9px;margin-bottom:8px"><div class="fs-11 c-txt-l">센서 최근값 없음 — 냉동 12시간 경과로 동결 완료 처리됩니다. 냉동창고 온도는 동결온도로그(10분 자동기록)에, <b>실제 출하 시점 온도는 각 제품 출하기록</b>에 남습니다.</div></div>
-          <div class="fs-13 fw-7">판정: <span class="fw-8" style="color:${freezeHours>=12?'var(--suc)':'var(--txt-l)'}">${freezeHours>=12?'적합':'대기'}</span> <span class="fs-11 c-txt-l fw-4">— 12시간 경과 기준 자동 판정</span></div>`}
+          <div class="card bl-err" style="background:#fdecea;padding:9px;margin-top:8px"><div class="fs-11 c-err">⚠ 냉동고 온도가 한계기준(−18℃)을 초과했습니다. 냉동 상태 점검 후 재시도하세요 — 출하할 수 없습니다.</div></div>` : ''}` : `
+          <div class="card bl-info" style="background:#eef5ff;padding:9px;margin-bottom:8px">최근 6시간 내 냉동창고 온도 기록이 없습니다. 이탈내용과 개선조치에 사유와 수기 실측값을 적어 주세요.</div>
+          <div class="fs-13 fw-7">판정: <span class="c-warn">온도미확인</span></div>`}
+          ${sensorEnd == null || ccpJudge === '부적합' ? `
+          <div class="input-group mt-8"><label>이탈내용</label><input type="text" id="freeze-dev" value="${escReason(freezeSd.이탈내용)}" placeholder="${sensorEnd == null ? '온도 미확인 사유' : '부적합 내용 기록'}"></div>
+          <div class="input-group"><label>개선조치 및 결과</label><input type="text" id="freeze-action" value="${escReason(freezeSd.개선조치)}" placeholder="정상 냉동고 이동·제품온도 재측정·선별/폐기 등"></div>` : ''}
         </div>
 
         <div class="card" style="background:#eef5ff;border-left:3px solid var(--pri)">
@@ -16820,7 +16820,7 @@ async function generateWOPdf(woId) {
         if (done && prodT != null && prodT > -18) fDev.push(7);
         frow([fin.d, wo[4] || '', fin.t, inTemp, fout.d, fout.t || (done ? '' : ':'),
           done ? fmtFreezeTemp(stepData.종료온도) : '', done ? fmtFreezeTemp(stepData.제품온도) : ''],
-          done ? (stepData.판정 === '부적합' ? '불량' : '양호') : null, judged, fDev);
+          done && stepData.판정 !== '온도미확인' ? (stepData.판정 === '부적합' ? '불량' : '양호') : null, judged, fDev);
         for (let i = 0; i < 5; i++) frow(['', '', ':', '', '', ':', '', ''], null, '');
 
         /* 온도 출처 각주 — 어떤 기록을 근거로 몇 시 값을 적었는지 밝힌다.
@@ -16883,6 +16883,10 @@ async function generateWOPdf(woId) {
             ? `※ 동결 종료기록 미기재 — 출하승인 완료(${String(wo[16] || '').substring(0, 16)}${wo[15] ? ' · ' + String(wo[15]).split('@')[0] : ''}) 건이나 종료시각·냉동고온도·제품온도·판정이 기록되지 않았음.${stepData.종료기록미기재사유 ? ` 사유: ${stepData.종료기록미기재사유}` : ''}`
             : '※ 동결 진행 중 — 12시간 경과 후 출하승인 시 종료기록이 자동 기재됩니다.';
           const _nr = drawText(_mt, M, y + 1.5, _apv ? 7.2 : 8, 'normal', _apv ? '#c62828' : '#999', CW); y = _nr.y + _nr.h + 2;
+        }
+        else if (stepData.판정 === '온도미확인') {
+          const _nr = drawText('※ 출하승인 시 온도미확인 — 최근 6시간 내 냉동창고 온도 기록 없음.', M, y + 1.5, 7.5, 'normal', '#c62828', CW);
+          y = _nr.y + _nr.h + 2;
         }
         else { const _nr = drawText('※ 제품온도 = 냉동고 온도와 동일(12h+ 동결 평형). 실제 출하 시점의 냉동창고·제품 온도는 아래 출하 이력(각 제품별)에 기록됩니다.', M, y + 1.5, 7.5, 'normal', '#00695c', CW); y = _nr.y + _nr.h + 2; }
         y += 3;
@@ -17485,7 +17489,7 @@ async function approveWO(woId) {
             종료시각: formatDateTime(),
             종료온도: _endTempN != null ? `${_endTempN.toFixed(1)}°C` : '',
             제품온도: _endTempN != null ? `${_endTempN.toFixed(1)}°C` : '',
-            제품온도근거: '냉동고 온도와 동일(12h+ 동결 평형) · 실제 출하 시점 온도는 각 제품 출하기록 참조',
+            제품온도근거: _endTempN == null ? '기록 없음' : '냉동고 온도와 동일(12h+ 동결 평형) · 실제 출하 시점 온도는 각 제품 출하기록 참조',
             판정: _judge,
             이탈내용: $id('freeze-dev')?.value || _sd.이탈내용 || '',
             개선조치: $id('freeze-action')?.value || _sd.개선조치 || '',
@@ -18005,25 +18009,17 @@ const ErpAdj = {
 // </erp-adj>
 
 // ─── 출하 처리 (스캔 후) ───
-/* 출하시점 냉동창고 온도 자동 스탬프 — 동결온도로그(Tuya 센서 10분 자동기록)에서 최신 '냉동창고' 값.
-   출하기록 I·J열에 온도·측정시각으로 적재(수동 입력 0·누락 0). 반환 null=기록 없음. */
+// 사용 종료 기기는 출하 판정·기록에서 제외한다. 과거 투입 시점의 조회는 유지한다.
+const RETIRED_SHIP_SENSOR_IDS = new Set(['eb4f4b651417e545beiirj']);
 async function getShipFreezerStamp() {
   try {
     const rows = (await SheetsAPI.getAll('동결온도로그', false).catch(() => [])) || [];
     /* 최근 6시간 안의 값을 쓰되, 성애 제거·문 열림처럼 <b>사유가 기록된 순간 이탈</b>은 건너뛴다.
        (제상 중 한 건이 잡혀 CCP 부적합 → 출하 차단되던 문제. 사유 없는 이탈은 그대로 채택해 차단된다) */
-    let pick = pickFreezerTemp(rows, Date.now(), { mode: 'latest', beforeMs: 6 * 3600 * 1000, afterMs: 0 });
-    if (!pick) {   // 6시간 내 기록 없음 → 예전처럼 전 구간 최근값(오래된 값은 warnShipStamp 가 경고)
-      let best = null;
-      rows.forEach(r => {
-        if (!String(r[2] || r[1] || '').includes('냉동창고')) return;
-        const ts = parseLogTs(r[0]), t = tempNum(r[3]);
-        if (!ts || isNaN(t)) return;
-        if (!best || ts > best.ts) best = { ts, temp: t, at: String(r[0] || '') };
-      });
-      if (!best) return null;
-      pick = { temp: best.temp, at: best.at, dev: best.temp > -18, basis: '최근값', excluded: [] };
-    }
+    const active = rows.filter(r => !RETIRED_SHIP_SENSOR_IDS.has(String(r[1] || '').trim())
+      && String(r[3] ?? '').trim() && Number.isFinite(tempNum(r[3])));
+    const pick = pickFreezerTemp(active, Date.now(), { mode: 'latest', beforeMs: 6 * 3600 * 1000, afterMs: 0 });
+    if (!pick) return null;
     const ts = parseLogTs(pick.at);
     // productTemp = 냉동창고 온도와 동일 (12h+ 동결로 심부온도 평형 — 별도 탐침 측정 없이 센서 온도 참조; 작업기록서 출하시점 추적과 일치)
     return { temp: pick.temp.toFixed(1), at: pick.at, ageMin: Math.round((Date.now() - ts) / 60000),
@@ -18136,7 +18132,7 @@ async function executeLotShipment(lotId, itemName, customerName, customerCode, d
     const indivUpdates = [];
     for (const iv of targetIndivs) {
       const shipId = await generateSeqId('SHP', '출하기록');
-      shipRows.push([shipId, lotId, iv[0], customerName, '1', 'ea', shipTime, shipperEmail, tempStamp ? `${tempStamp.temp}°C` : '', tempStamp ? tempStamp.at : '', tempStamp ? `${tempStamp.productTemp}°C` : '', tempStamp ? tempStamp.method : '', '', '', to.to, ShipDest.cell(to.memo)]);
+      shipRows.push([shipId, lotId, iv[0], customerName, '1', 'ea', shipTime, shipperEmail, tempStamp ? `${tempStamp.temp}°C` : '기록 없음', tempStamp ? tempStamp.at : '', tempStamp ? `${tempStamp.productTemp}°C` : '기록 없음', tempStamp ? tempStamp.method : '', '', '', to.to, ShipDest.cell(to.memo)]);
       const idx = await SheetsAPI.findRowIndex('완제품개별', 0, iv[0]);
       if (idx > 0) {
         indivUpdates.push({ range: `완제품개별!D${idx}`, values: [['출하완료']] });
@@ -18209,7 +18205,7 @@ async function executeShipment(indivId, lotId, itemName, customerName, customerC
     const [indivRowIdx] = await Promise.all([
       SheetsAPI.findRowIndex('완제품개별', 0, indivId),
       SheetsAPI.append('출하기록', [
-        shipId, lotId, indivId, customerName, '1', 'ea', shipTime, State.user?.email, tempStamp ? `${tempStamp.temp}°C` : '', tempStamp ? tempStamp.at : '', tempStamp ? `${tempStamp.productTemp}°C` : '', tempStamp ? tempStamp.method : '', '', '', to.to, ShipDest.cell(to.memo)
+        shipId, lotId, indivId, customerName, '1', 'ea', shipTime, State.user?.email, tempStamp ? `${tempStamp.temp}°C` : '기록 없음', tempStamp ? tempStamp.at : '', tempStamp ? `${tempStamp.productTemp}°C` : '기록 없음', tempStamp ? tempStamp.method : '', '', '', to.to, ShipDest.cell(to.memo)
       ])
     ]);
 
@@ -18393,7 +18389,7 @@ const SongdoShip = {
     const C = SONGDO_SHIP_CFG, t = o.temp;
     return bags.map((b, i) => [
       o.shipIds[i], b.lotId, b.indivId, C.CUSTOMER, '1', 'ea', o.shipTime, o.shipper || '',
-      t ? `${t.temp}°C` : '', t ? t.at : '', t ? `${t.productTemp}°C` : '', t ? t.method : '',
+      t ? `${t.temp}°C` : '기록 없음', t ? t.at : '', t ? `${t.productTemp}°C` : '기록 없음', t ? t.method : '',
       o.ref, C.METHOD, C.CUSTOMER,
     ]);
   },
