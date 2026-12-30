@@ -126,7 +126,7 @@ t('shipId 는 그날 최대 번호 다음부터 연속 · 서로 다르다 · �
 });
 const bags3 = [{ indivId: 'FG-1', lotId: 'LOT-A' }, { indivId: 'FG-2', lotId: 'LOT-A' }, { indivId: 'FG-3', lotId: 'LOT-B' }];
 const temp = { temp: '-21.0', at: '2026-10-04 08:00', productTemp: '-21.0', method: '냉동창고와 동일' };
-t('송도 직배 행 — 15열 · 앞 12열은 옛 출하 창과 같은 모양 · 전표 / 직배 / 송도직영점 · 온도 없으면 빈칸', () => {
+t('송도 직배 행 — 15열 · 앞 12열은 옛 출하 창과 같은 모양 · 전표 / 직배 / 송도직영점 · 온도 없으면 기록 없음', () => {
   const ref = SongdoShip.directRef('2026-10-04');
   assert.strictEqual(ref, 'D-20261004-송도');
   const rows = plain(SongdoShip.buildRows(bags3, { ref, shipTime: '2026-10-04 09:10', shipper: 'a@b', temp, shipIds: ['S1', 'S2', 'S3'] }));
@@ -134,7 +134,7 @@ t('송도 직배 행 — 15열 · 앞 12열은 옛 출하 창과 같은 모양 �
   rows.forEach((r) => assert.strictEqual(r.length, 15));
   assert.deepStrictEqual(rows[2], ['S3', 'LOT-B', 'FG-3', '송도직영점', '1', 'ea', '2026-10-04 09:10', 'a@b', '-21.0°C', '2026-10-04 08:00', '-21.0°C', '냉동창고와 동일', 'D-20261004-송도', '직배', '송도직영점']);
   const s = plain(SongdoShip.buildRows(bags3.slice(0, 1), { ref, shipTime: 'x', shipper: '', temp: null, shipIds: ['S1'] }))[0];
-  assert.deepStrictEqual(s.slice(8, 12), ['', '', '', ''], '온도 없으면 네 칸 모두 빈칸');
+  assert.deepStrictEqual(s.slice(8, 12), ['기록 없음', '', '기록 없음', ''], '측정시각과 방법은 빈칸');
   assert.deepStrictEqual(s.slice(12), ['D-20261004-송도', '직배', '송도직영점']);
 });
 t('전표 이름 — D-날짜-송도 (날짜는 하이픈이 있든 없든)', () => {
